@@ -15,10 +15,13 @@ This file is not gated.
   (`anthropic-version`, `anthropic-beta`); authentication and unrelated client
   headers never enter the canonical request (R26).
 - **Upstream result.** `UpstreamResult` carries the upstream HTTP status, the
-  decoded JSON object, and the `Usage` the adapter extracted. Protocol-specific
-  decoding stays in the upstream adapter; the service maps the status and asks
-  the ingress adapter to encode the body, so the service never parses a
-  provider protocol.
+  decoded JSON object, the `Usage` the adapter extracted, and the string
+  `error.message` of a non-2xx body as `error_message`, extracted with
+  `errors.upstream_message`. That field is the only part of a provider error
+  body the service may use; a success result and a body without a message
+  leave it `None` (R48). Protocol-specific decoding stays in the upstream
+  adapter; the service maps the status and asks the ingress adapter to encode
+  the body, so the service never parses a provider protocol.
 - **Stream events.** A successful stream returns `UpstreamStream`: the status,
   an async iterator of `SseEvent` (an event name and decoded data), and a
   mutable `Usage`. The upstream adapter decodes the provider's wire protocol

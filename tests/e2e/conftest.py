@@ -15,7 +15,7 @@ import pytest
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from agent_router import auth, config, service
@@ -181,6 +181,8 @@ def start_mock_upstream(
     status: int = 200,
     delay: float = 0.0,
     stream_delay: float = 0.4,
+    error_body: dict[str, Any] | None = None,
+    error_content: str | None = None,
 ) -> MockUpstream:
     recorder = Recorder()
 
@@ -194,8 +196,13 @@ def start_mock_upstream(
         if delay:
             await asyncio.sleep(delay)
         if status >= 400:
+            if error_content is not None:
+                return Response(
+                    error_content, status_code=status, media_type="text/plain"
+                )
             return JSONResponse(
-                {"type": "error", "error": {"message": "upstream-error-body"}},
+                error_body
+                or {"type": "error", "error": {"message": "upstream-error-body"}},
                 status_code=status,
             )
         if body.get("stream"):
@@ -272,6 +279,8 @@ def start_mock_openai_upstream(
     delay: float = 0.0,
     stream_delay: float = 0.4,
     include_usage: bool = True,
+    error_body: dict[str, Any] | None = None,
+    error_content: str | None = None,
 ) -> MockUpstream:
     recorder = Recorder()
 
@@ -285,8 +294,12 @@ def start_mock_openai_upstream(
         if delay:
             await asyncio.sleep(delay)
         if status >= 400:
+            if error_content is not None:
+                return Response(
+                    error_content, status_code=status, media_type="text/plain"
+                )
             return JSONResponse(
-                {"error": {"message": "upstream-error-body"}},
+                error_body or {"error": {"message": "upstream-error-body"}},
                 status_code=status,
             )
         if body.get("stream"):

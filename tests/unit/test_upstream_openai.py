@@ -170,6 +170,7 @@ async def test_a_streaming_non_success_status_is_returned_for_mapping(
     assert isinstance(result, UpstreamResult)
     assert result.status == 429
     assert result.body == {"error": {"message": "slow down"}}
+    assert result.error_message == "slow down"
 
 
 @pytest.mark.parametrize(
@@ -258,6 +259,7 @@ async def test_a_non_success_status_is_returned_for_mapping(
 
     assert result.status == 429
     assert result.body == {"error": {"message": "slow down"}}
+    assert result.error_message == "slow down"
 
 
 async def test_invalid_json_is_a_502(monkeypatch: pytest.MonkeyPatch) -> None:

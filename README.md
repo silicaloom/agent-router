@@ -86,8 +86,12 @@ names without calling an upstream. Stop the service with Ctrl+C (SIGINT) or
 The request log is `~/.agent-router/logs/agent-router.log` (0600, directory
 0700). It records metadata only: time, request id, model, route, provider,
 protocol, upstream model, streaming flag, status, duration, input/output
-tokens, and the error category. Message bodies, tool data, and credentials
-never appear in it, and the same redactor applies to printed errors. The
+tokens, the error category, and, when the provider sends one, its error
+message in the `upstream_message` field. That message is the only body-derived
+content in the log: it is redacted and capped at 500 characters, it also
+appends to the error returned to the client, and no other part of the provider
+body appears. Message bodies, tool data, and credentials never appear in it,
+and the same redactor applies to printed errors. The
 upstream timeout defaults to 120 seconds (`server.timeout_seconds`) and request
 bodies are limited to 32 MiB (`server.max_body_bytes`); exceeding either returns
 504 or 413 in the Anthropic error envelope.

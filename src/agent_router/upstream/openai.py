@@ -17,7 +17,7 @@ from ..adapters import (
     Usage,
 )
 from ..config import Provider
-from ..errors import UpstreamError
+from ..errors import UpstreamError, upstream_message
 from ..translation.openai import (
     estimate_input_tokens,
     response_usage,
@@ -48,13 +48,9 @@ class OpenAIUpstream:
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(url, json=payload, headers=headers)
-                if response.is_success:
-                    body = _decode_success(response, provider, url)
-                else:
-                    return UpstreamResult(
-                        status=response.status_code,
-                        body=_decode_error(response),
-                    )
+                if not response.is_success:
+                    return _error_result(response)
+                body = _decode_success(response, provider, url)
         except httpx.TimeoutException:
             raise UpstreamError(
                 504, f"provider {provider.name} timed out at {url}"
@@ -111,7 +107,7 @@ async def _post_stream(
     if not response.is_success:
         try:
             await response.aread()
-            body = _decode_error(response)
+            result = _error_result(response)
         except httpx.TimeoutException:
             raise UpstreamError(
                 504, f"provider {provider.name} timed out at {url}"
@@ -123,7 +119,7 @@ async def _post_stream(
         finally:
             await response.aclose()
             await client.aclose()
-        return UpstreamResult(status=response.status_code, body=body)
+        return result
 
     usage = Usage()
     chunks = _chunks(response, provider, url)
@@ -238,6 +234,16 @@ def _decode_success(
             502, f"provider {provider.name} returned a non-object JSON body at {url}"
         ) from None
     return body
+
+
+def _error_result(response: httpx.Response) -> UpstreamResult:
+    """Keep only the decoded error body and its message; the rest is dropped."""
+    body = _decode_error(response)
+    return UpstreamResult(
+        status=response.status_code,
+        body=body,
+        error_message=upstream_message(body),
+    )
 
 
 def _decode_error(response: httpx.Response) -> dict[str, Any]:

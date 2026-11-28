@@ -23,9 +23,9 @@ architecture. This file is not gated.
   The partial response cannot be remapped to a status, so the connection ends
   and the service logs the failure category (R28).
 - **Upstream error message.** A non-2xx body is decoded and, when it has a
-  string `error.message`, that value is carried on `UpstreamResult` for the
-  service; the rest of the body is ignored. Redaction and the client message
-  stay with the service (R27, R48).
+  string `error.message`, `errors.upstream_message` carries that value on
+  `UpstreamResult.error_message` for the service; the rest of the body is
+  ignored. Redaction and the client message stay with the service (R27, R48).
 - **Token count.** `count_tokens` posts the same pass-through body to
   `<anthropic_base_url>/v1/messages/count_tokens` through the same helper as
   Messages, so timeout and connection failures have the same 504/502 mapping

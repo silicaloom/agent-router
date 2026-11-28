@@ -14,10 +14,10 @@ This file is not gated.
   record, so bodies, system prompts, and tool data cannot reach the file
   (R36, R37, R48).
 - **Upstream error message.** Only the upstream body's string `error.message`
-  reaches the record, in a field separate from the error category; the service
-  caps it at 500 characters after `redact`, and a missing or non-string
-  message is null. The rest of the upstream body is never read for the
-  record (R37, R48).
+  reaches the record, in the `upstream_message` field separate from the error
+  category; the service caps it at 500 characters after `redact`, and a
+  missing, non-string, or blank message is null. The rest of the upstream body
+  is never read for the record (R37, R48).
 - **Redaction order.** Header forms (`Authorization:` and `x-api-key:`) are
   replaced first, then `Bearer` values, then credential-shaped literals
   (`sk-`, `sk-ant-`, `AKIA`, `ghp_`, Slack, Google). Every string field is

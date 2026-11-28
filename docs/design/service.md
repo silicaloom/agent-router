@@ -24,10 +24,13 @@ This file is not gated.
 - **Errors.** All failures, including adapter and upstream failures, render as
   `{"type":"error","error":{"type":..., "message":...}}` with the mapped status.
   For an upstream non-2xx, the message names the provider and status and
-  appends the body's string `error.message` when present, capped at 500
-  characters after redaction. The whole message passes through
-  `logging.redact`, and no other part of the upstream body is returned (R27,
-  R37, R48).
+  appends the result's `error_message` when present, capped at 500
+  characters after redaction. The same capped value is the record's
+  `upstream_message` field, so the response and the log never disagree.
+  The whole message passes through `logging.redact`, and no other part of the
+  upstream body is returned (R27, R37, R48). A non-2xx status always arrives
+  as a buffered `UpstreamResult`, never a stream, so the service narrows on
+  that type before reading `error_message`.
 - **Streaming and cancellation.** Responses use Starlette `StreamingResponse`,
   which yields each encoded event as the upstream produces it. The upstream
   `httpx` stream is closed when the client disconnects or the generator is
