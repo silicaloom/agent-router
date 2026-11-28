@@ -89,10 +89,13 @@ variables referenced by `${VAR}`. They are expanded into memory at load time,
 never written to logs, and masked by `logging.redact` everywhere else.
 
 The config uses nested TOML tables. A route pattern is an exact model name or a
-trailing-`*` prefix wildcard; `default` is the reserved fallback key. At least
-one of `anthropic_base_url` and `openai_base_url` is required per provider; the
-presence of `anthropic_base_url` makes the Anthropic-compatible protocol
-available and preferred.
+trailing-`*` prefix wildcard; `default` is the reserved fallback key. Each
+route names the provider's upstream `model`; Claude Code's model name is never
+sent implicitly because third-party providers, including Anthropic-compatible
+ones such as a llama.cpp host serving DeepSeek, expect their own model name. At
+least one of `anthropic_base_url` and `openai_base_url` is required per
+provider; the presence of `anthropic_base_url` makes the
+Anthropic-compatible protocol available and preferred.
 
 ```toml
 [server]
@@ -109,6 +112,7 @@ openai_base_url = "https://provider.example.com/v1"
 
 [routes."claude-*"]
 provider = "example-anthropic"
+model = "deepseek-r1"
 
 [routes.default]
 provider = "example-openai"

@@ -13,8 +13,9 @@ Acceptance criteria:
 - `agent-router --version` prints a semantic version; `init` creates
   `~/.agent-router/` (0700) with a commented `config.toml` and `token` (0600)
   whose sample covers an Anthropic-compatible-only and an OpenAI-only provider
-  using placeholders only; an existing file is kept unless `--force`; an unknown
-  command or flag exits non-zero with usage. (R1, R2, R3, R8)
+  using placeholders only and names the upstream `model` on each sample route;
+  an existing file is kept unless `--force`; an unknown command or flag exits
+  non-zero with usage. (R1, R2, R3, R8)
 - `serve` loads a valid config and rejects a missing file, TOML or type errors,
   an unknown provider, a missing `${ENV_VAR}`, a group- or other-readable
   config or token, and a non-loopback host with a non-zero exit naming the
@@ -26,8 +27,9 @@ Acceptance criteria:
   upstream key. (R11, R12, R13)
 - An exact route to an Anthropic-compatible mock returns Anthropic Message
   JSON for a non-streaming `POST /v1/messages`, preserving system and tools;
-  the upstream receives the provider key and no client token, cookie, or
-  unrelated header. (R16, R17, R22, R23, R24, R26)
+  the upstream receives the route's configured upstream model instead of the
+  request's Claude model name, the provider key, and no client token, cookie,
+  or unrelated header. (R16, R17, R22, R23, R24, R26)
 - Requests and startup write JSONL to
   `~/.agent-router/logs/agent-router.log` (0600 in a 0700 directory) with time,
   request id, model, provider, protocol, status, and duration; the records
@@ -51,7 +53,7 @@ Acceptance criteria:
   response is not buffered as a whole. (R18)
 - Route resolution handles exact match, a prefix wildcard such as `claude-*`,
   the `default` route, and a miss that returns 400 listing the configured
-  patterns; a configured upstream model is applied. (R21, R22)
+  patterns; the route's required upstream model is applied. (R21, R22)
 - `POST /v1/messages/count_tokens` forwards to the Anthropic-compatible
   upstream and returns its `input_tokens`; `cache_control`, `thinking`,
   `anthropic-beta`, tools, and system prompts are preserved on this protocol.

@@ -21,6 +21,11 @@ file is not gated.
   is an exact match, and `default` is reserved for the fallback. A model name
   equal to a reserved key results in a startup error rather than ambiguous
   behavior (R21).
+- **Required upstream model.** Every route requires `model`; a missing value is
+  a startup validation error. Third-party providers—including
+  Anthropic-compatible hosts such as llama.cpp serving a DeepSeek model—expect
+  their own model name, not the Claude Code model that selected the route (R5,
+  R22).
 - **Provider requirements.** `api_key` is required. At least one of
   `anthropic_base_url` and `openai_base_url` is required, and each present URL
   must be an absolute `http` or `https` URL with a host. Local providers on

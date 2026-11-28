@@ -30,22 +30,23 @@ logging, or the CLI.
    `config.toml` (mode 0600) with a commented example. The example covers (a) a
    provider that exposes only an Anthropic-compatible interface and (b) an
    OpenAI-compatible-only provider, using placeholder base URLs and
-   `${ENV_VAR}` key references. An existing config is not overwritten unless
-   `--force` is passed; the command prints the next steps.
+   `${ENV_VAR}` key references, and each sample route names the provider's
+   upstream `model`. An existing config is not overwritten unless `--force` is
+   passed; the command prints the next steps.
 3. `agent-router init` creates `~/.agent-router/token` (mode 0600) containing
    at least 32 bytes of cryptographically secure random local access token;
    an existing token file is preserved.
 4. `agent-router serve` reads `~/.agent-router/config.toml` by default and
    accepts `--config <path>`. A missing config, TOML syntax error, field type
-   error, or route that references an unknown provider exits non-zero with a
-   message naming the file path and the failing field path, and never echoes
-   field values.
+   error, or route that references an unknown provider or omits `model` exits
+   non-zero with a message naming the file path and the failing field path,
+   and never echoes field values.
 5. The config is TOML and includes `server.host` (default `127.0.0.1`),
    `server.port`, `providers.<name>.api_key`, `routes`, and `logging`. Each
    provider names each protocol it supports explicitly with
    `anthropic_base_url` and/or `openai_base_url` (both are third-party
    endpoints), and has at least one of them. A route maps a Claude Code model
-   name or prefix wildcard to a `provider` and an optional upstream `model`.
+   name or prefix wildcard to a `provider` and a required upstream `model`.
 6. An `api_key` value is either a literal or an `${ENV_VAR}` reference. If a
    referenced environment variable is missing, `serve` fails to start and
    names only the missing variable.
@@ -111,9 +112,11 @@ logging, or the CLI.
 21. Select a route from the request `model` by exact match first, then a
     prefix wildcard (such as `claude-*`), then an optional `default` route. If
     nothing matches, return 400 and list the configured model patterns.
-22. Resolve each route to `(provider, upstream model)`; when no `model` is
-    configured, use the request model name. A route that references an unknown
-    provider fails config validation at startup.
+22. Resolve each route to `(provider, upstream model)`. Every route must
+    configure `model`, because third-party providers—including
+    Anthropic-compatible ones such as a llama.cpp host serving a DeepSeek
+    model—expect their own model name, not Claude Code's. A route without
+    `model` or with an unknown provider fails config validation at startup.
 23. Protocol selection is deterministic: if the provider declares
     `anthropic_base_url`, use the Anthropic-compatible interface and do not
     translate; otherwise use `openai_base_url` and translate. A provider that
@@ -219,17 +222,18 @@ logging, or the CLI.
     OpenAI-only provider taking the translation path. Fake keys are generated
     at runtime.
 45. Unit tests cover config parsing and `${ENV_VAR}` expansion, permission
-    rejection, route matching (exact, wildcard, default, miss), protocol
-    selection, both directions of system/tools/tool_use/tool_result mapping,
+    rejection, route matching (exact, wildcard, default, miss), required
+    upstream model validation, protocol selection, both directions of
+    system/tools/tool_use/tool_result mapping,
     streaming deltas and fragmented `tool_calls`, `finish_reason` and usage
     mapping, the redactor, and adapter registration.
 46. README (English) gives macOS/Linux step-by-step instructions: how to run,
-    `agent-router init`, configuring a third-party provider (OpenAI-only and
-    both-protocol examples, including an environment-variable key reference),
-    `agent-router serve`, the Claude Code variables `ANTHROPIC_BASE_URL`,
-    `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, and
-    `ANTHROPIC_SMALL_FAST_MODEL`, and how to stop the service. Examples contain
-    no real keys.
+    `agent-router init`, configuring a third-party provider (Anthropic-only and
+    OpenAI-only examples, each route naming the upstream model, including an
+    environment-variable key reference), `agent-router serve`, the Claude Code
+    variables `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`,
+    and `ANTHROPIC_SMALL_FAST_MODEL`, and how to stop the service. Examples
+    contain no real keys.
 47. Manual acceptance: with a real third-party OpenAI-compatible-only
     provider, Claude Code through agent-router completes a streaming answer and
     a file read, modify, and test tool round trip; with a real provider that
@@ -293,6 +297,10 @@ logging, or the CLI.
   When both exist, the Anthropic-compatible interface is preferred and used
   without translation; an OpenAI-compatible-only provider is translated. The
   official Anthropic API is not a v1 target.
+- **Upstream model mapping**: every route names the provider's model explicitly.
+  Claude Code's model name is never assumed to be the provider's model name,
+  including on Anthropic-compatible endpoints such as a llama.cpp host serving
+  a DeepSeek model.
 - **Copyright holder**: SilicaLoom.
 - **Extensibility**: the architecture must leave seams for future official
   provider APIs and other agents such as Codex; v1 implements only the
