@@ -376,11 +376,6 @@ def _tools(tools: Any) -> list[dict[str, Any]]:
 
 
 def _add_tool_choice(choice: Any, payload: dict[str, Any]) -> None:
-    if isinstance(choice, str):
-        mapped = _TOOL_CHOICES.get(choice)
-        if mapped is not None:
-            payload["tool_choice"] = mapped
-        return
     if not isinstance(choice, dict):
         return
     kind = choice.get("type")

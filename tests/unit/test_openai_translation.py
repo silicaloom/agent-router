@@ -671,3 +671,31 @@ def test_malformed_tool_arguments_are_a_502_without_the_arguments(
 
     assert error.value.status == 502
     assert "secret-path" not in error.value.message
+
+
+def test_blank_tool_arguments_become_an_empty_input() -> None:
+    response = {
+        "id": "chatcmpl-tools",
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "noop", "arguments": "  "},
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+
+    message = to_anthropic_response(response, model="route-model", usage=Usage())
+
+    assert message["content"] == [
+        {"type": "tool_use", "id": "call_1", "name": "noop", "input": {}}
+    ]

@@ -30,8 +30,7 @@ architecture. This file is not gated.
   unchanged, with `description` copied. `tool_choice` maps `auto` to `auto`,
   `any` to `required`, `{type: tool, name}` to a specific function, and `none`
   to `none`. `disable_parallel_tool_use: true` maps to
-  `parallel_tool_calls: false`. Both the string and the object spellings of
-  the choice are accepted. An unrecognized choice is dropped rather than
+  `parallel_tool_calls: false`. An unrecognized choice is dropped rather than
   rejected, so a harmless field never fails the request (R16, R34). `tools`
   is omitted from the body when the request has none.
 - **Scalar fields.** `stop_sequences` becomes `stop`, `max_tokens` is passed as
@@ -43,9 +42,9 @@ architecture. This file is not gated.
   `input` is the parsed argument JSON, in the order they arrive. Empty or
   blank arguments become an empty object, which is what a tool without
   parameters needs. Malformed or non-object argument JSON is a translation
-  error: a non-streaming request returns 502 `api_error`, and a stream emits
-  an Anthropic `error` event and stops (R30). The error text never repeats
-  the arguments (R37).
+  error: the non-streaming request returns 502 `api_error`. S06 applies the
+  same rule to streamed fragments, emitting an Anthropic `error` event
+  instead. The error text never repeats the arguments (R37).
 - **Finish reasons.** Map `stop` to `end_turn`, `length` to `max_tokens`,
   `tool_calls` to `tool_use`, and `content_filter` to `end_turn` with a logged
   warning. A missing finish reason at a clean stream end is `end_turn` (R30,
