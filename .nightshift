@@ -1,0 +1,3 @@
+language: 简体中文
+ci: yes
+stop-after-slice: yes
