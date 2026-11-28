@@ -6,5 +6,14 @@ config.toml
 token
 *.log
 
+# Python build and test artifacts
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.coverage
+dist/
+build/
+
 # OS and editor noise
 .DS_Store

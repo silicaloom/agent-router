@@ -7,7 +7,7 @@ end.
 
 ## S01: Walking skeleton: init, serve, health, and one non-streaming message
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - `agent-router --version` prints a semantic version; `init` creates
