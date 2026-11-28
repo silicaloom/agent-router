@@ -1,0 +1,180 @@
+# Backlog
+
+Status: Approved
+
+Slices for agent-router, built in this order. Each one is testable end to
+end.
+
+## S01: Walking skeleton: init, serve, health, and one non-streaming message
+
+Status: Todo
+
+Acceptance criteria:
+- `agent-router --version` prints a semantic version; `init` creates
+  `~/.agent-router/` (0700) with a commented `config.toml` and `token` (0600)
+  whose sample covers an Anthropic-compatible-only and an OpenAI-only provider
+  using placeholders only and names the upstream `model` on each sample route;
+  an existing file is kept unless `--force`; an unknown command or flag exits
+  non-zero with usage. (R1, R2, R3, R8)
+- `serve` loads a valid config and rejects a missing file, TOML or type errors,
+  an unknown provider, a missing `${ENV_VAR}`, a group- or other-readable
+  config or token, and a non-loopback host with a non-zero exit naming the
+  path and field but no values. (R4, R5, R6, R7, R10)
+- Serving on loopback returns 401 for a missing or wrong `Authorization`
+  Bearer or `x-api-key`; `GET /health` returns 200 JSON with the version,
+  listener, and provider names and no secrets; startup prints
+  `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`, config and log paths, but no
+  upstream key. (R11, R12, R13)
+- An exact route to an Anthropic-compatible mock returns Anthropic Message
+  JSON for a non-streaming `POST /v1/messages`, preserving system and tools;
+  the upstream receives the route's configured upstream model instead of the
+  request's Claude model name, the provider key, and no client token, cookie,
+  or unrelated header. (R16, R17, R22, R23, R24, R26)
+- Requests and startup write JSONL to
+  `~/.agent-router/logs/agent-router.log` (0600 in a 0700 directory) with time,
+  request id, model, provider, protocol, status, and duration; the records
+  contain no body, system, tool data, key, token, or auth header, and
+  stdout/stderr/error text pass through the same redactor. (R36, R37, R38)
+- `make check` runs formatting, lint, type checking, unit tests with the 85%
+  coverage floor, the secret scan, and the docs check, and passes; `make e2e`
+  boots the router with mock upstreams and runtime-generated fake keys, uses no
+  Internet, and passes; CI runs both as required checks on `main`;
+  `scripts/check-docs.py`, `CLAUDE.md`, and README run and install steps
+  exist. (R9, R43, R44, R45, R46)
+- SIGINT or SIGTERM stops the server, flushes logs, and exits 0. (R14)
+
+## S02: Streaming, error mapping, and limits on the Anthropic-compatible path
+
+Status: Todo
+
+Acceptance criteria:
+- `stream: true` returns a valid Anthropic SSE sequence, and the first text
+  delta reaches the client before the mock upstream finishes, proving the
+  response is not buffered as a whole. (R18)
+- Route resolution handles exact match, a prefix wildcard such as `claude-*`,
+  the `default` route, and a miss that returns 400 listing the configured
+  patterns; the route's required upstream model is applied. (R21, R22)
+- `POST /v1/messages/count_tokens` forwards to the Anthropic-compatible
+  upstream and returns its `input_tokens`; `cache_control`, `thinking`,
+  `anthropic-beta`, tools, and system prompts are preserved on this protocol.
+  (R19, R24)
+- Upstream 401, 403, 404, 429, and 5xx responses map to Anthropic errors with
+  the same status and the named type; invalid JSON is 400, an unknown path 404,
+  a wrong method 405, and a body over 32 MiB 413. (R20, R27, R15)
+- An upstream connection failure returns 502 and a configurable timeout
+  returns 504; both messages are redacted and name the provider and address.
+  (R15, R28)
+- Stream and error requests log status, duration, tokens, and protocol without
+  bodies or secrets; unit tests cover route matching, SSE encoding, and error
+  mapping, and e2e covers the cases above with mocks. (R36, R37, R38, R44,
+  R45)
+- `make check` and `make e2e` pass locally and in CI. (R43)
+
+## S03: Non-streaming OpenAI-compatible text and protocol preference
+
+Status: Todo
+
+Acceptance criteria:
+- An OpenAI-only provider is selected and the request goes to
+  `chat/completions` with correct `/v1` and trailing-slash handling, the
+  provider's auth, and no client token, cookies, or `anthropic-beta`; it
+  contains a system message, text messages, `max_tokens`, and `n=1`. (R23,
+  R25, R26, R29)
+- A provider with both endpoints always takes the Anthropic-compatible path
+  with no translation, proven by the mock recorder and the logged protocol,
+  while an OpenAI-only provider takes the translation path. (R23)
+- A non-streaming OpenAI response becomes Anthropic Message JSON with text
+  blocks, `finish_reason` mapped to `stop_reason`, and usage mapped to
+  `input_tokens`/`output_tokens`. (R30, R31, R33)
+- `cache_control`, `thinking`, `metadata`, and `anthropic-beta` are ignored
+  without failing on the OpenAI path; image, document, and audio blocks
+  return 400 naming the block type. (R33, R34, R35)
+- Route exact match, prefix wildcard, `default`, miss, and configured upstream
+  model mapping work on the OpenAI path. (R21, R22)
+- Logs record provider, the `openai` protocol, upstream model, status,
+  duration, tokens, and the estimated flag, with no bodies, tool data, or
+  secrets; unit tests cover request and response translation, and e2e uses an
+  OpenAI-only mock. (R36, R37, R38, R44, R45)
+- README shows an OpenAI-only provider configured with a `${ENV_VAR}` key;
+  `make check` and `make e2e` pass. (R46, R43)
+
+## S04: Streaming OpenAI-compatible text
+
+Status: Todo
+
+Acceptance criteria:
+- `stream: true` yields a valid Anthropic SSE sequence with incremental text
+  deltas, a `message_delta` carrying usage, and `message_stop`, and deltas
+  reach the client before the mock finishes. (R32, R33)
+- The upstream request sets `stream_options.include_usage=true` and `n=1`, and
+  `finish_reason` maps to `stop_reason` at the correct event position. (R30,
+  R32)
+- When the upstream omits usage, the response estimates tokens and the log
+  marks `usage_estimated`. (R33)
+- Streaming logs contain protocol, provider, status, duration, tokens, and the
+  estimated flag, with no bodies or secrets; unit tests cover stream
+  translation, and e2e uses an OpenAI streaming mock. (R36, R37, R38, R44,
+  R45)
+- `make check` and `make e2e` pass locally and in CI. (R43)
+
+## S05: Tool calls on the OpenAI-compatible path (non-streaming)
+
+Status: Todo
+
+Acceptance criteria:
+- Anthropic `tools` become OpenAI function definitions, and `tool_choice`
+  `auto`, `any`, `tool`, and `none` map to their OpenAI forms on an
+  OpenAI-only provider. (R29)
+- A tool round trip, assistant `tool_calls` followed by a `tool_result`, is
+  converted to OpenAI messages and the final text returns as an Anthropic
+  Message with `tool_use` blocks carrying parsed `input`. (R29, R30, R31)
+- `finish_reason: tool_calls` becomes `stop_reason: tool_use`, and multiple
+  tool calls in one response become multiple `tool_use` blocks. (R30, R31)
+- System, tools, and text are preserved together, and a text-bearing
+  `tool_result` is converted without leaking tool arguments into logs. (R29,
+  R37)
+- Logs and errors contain no tool arguments or results; unit tests cover both
+  translation directions and e2e runs the full tool round trip. (R36, R37,
+  R38, R44, R45)
+- `make check` and `make e2e` pass locally and in CI. (R43)
+
+## S06: Streaming tool calls and a full Claude Code session
+
+Status: Todo
+
+Acceptance criteria:
+- Fragmented tool-call arguments stream as `content_block_start` for `tool_use`
+  plus `input_json_delta` events that form valid JSON; two interleaved tool
+  calls each close correctly, and the stream ends with `message_delta` and
+  `message_stop`. (R31, R32)
+- Usage is reported in the stream, estimated when absent, and `finish_reason`
+  appears at the correct event position. (R30, R33)
+- A simulated Claude Code session with a system prompt, streaming text, a tool
+  call, a tool result, and a final streaming answer completes through both the
+  Anthropic-compatible and OpenAI-compatible paths. (R16, R18, R24, R29, R30,
+  R31, R32, R33)
+- README is complete: both provider kinds,
+  `ANTHROPIC_MODEL`/`ANTHROPIC_SMALL_FAST_MODEL`, stopping the service, and a
+  manual acceptance checklist for a real third-party provider. (R46, R47)
+- Logs stay redacted, e2e covers the session, and `make check` and `make e2e`
+  pass locally and in CI. (R36, R37, R38, R43, R44, R45)
+
+## S07: Adapter seams for future protocols and agents
+
+Status: Todo
+
+Acceptance criteria:
+- The ingress and upstream adapter interfaces are documented and registered
+  by protocol name; auth, routing, logging, and the CLI contain no
+  protocol-specific branches, demonstrated by tests that swap adapters. (R39)
+- e2e boots at least two providers, one both-protocol and one OpenAI-only,
+  from configuration alone with no code change, and exercises both the
+  Anthropic-compatible and translation paths. (R40, R44)
+- A test-only dummy ingress or upstream adapter registers and is used without
+  modifying auth, routing, logging, or the CLI. (R41)
+- An unknown protocol field or name in provider config fails validation with
+  the field path, while existing v1 configs remain valid and the schema
+  extension point is documented. (R42)
+- The architecture and module docs reflect the implemented seams, and
+  `make check` and `make e2e` pass locally and in CI. (R39, R43)
+

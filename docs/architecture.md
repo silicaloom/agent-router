@@ -1,0 +1,202 @@
+# Architecture
+
+Status: Approved
+
+How agent-router is built. What it must do is in
+[requirements.md](requirements.md). Reasons for the decisions that are costly
+to reverse are in [ADR 0001](adr/0001-python-uv-asgi-stack.md),
+[ADR 0002](adr/0002-pluggable-protocol-adapters.md), and
+[ADR 0003](adr/0003-toml-config-schema.md). This document holds what spans
+modules; the decisions inside one module are in `docs/design/<module>.md`.
+
+## Overview
+
+agent-router is a local ASGI service wrapped by a CLI. `agent-router init`
+writes a 0600 TOML config and a 0600 local token. `agent-router serve` loads and
+validates the config, resolves the token, registers protocol adapters, binds
+`127.0.0.1`, and runs an HTTP server. A Claude Code request to
+`POST /v1/messages` passes, in order, through token authentication, body-size
+and JSON checks, the Anthropic ingress adapter (which parses the request into a
+canonical request), the route resolver (which selects a provider and upstream
+model), protocol selection (which prefers the provider's Anthropic-compatible
+endpoint and otherwise uses its OpenAI-compatible endpoint), the selected
+upstream adapter, and the ingress adapter again to encode the canonical
+response or SSE events. An OpenAI-compatible upstream runs the canonical
+request through the OpenAI translation on the way out and the response or
+stream back through it on the way in. One request logger records metadata only,
+through a redactor shared by the log file, stdout, stderr, and error bodies.
+
+The canonical request keeps the original Anthropic JSON alongside a
+normalized view. The Anthropic-compatible path forwards the original JSON
+unchanged; the OpenAI-compatible path is driven by the normalized view. This
+keeps pass-through fidelity and translation in one internal model.
+
+## Stack
+
+| Concern | Choice | Why |
+|---|---|---|
+| Language and packaging | Python 3.12+, `uv`, `pyproject.toml` | Mature async HTTP/SSE, stdlib TOML, one-command source runs, strong test tooling (ADR 0001) |
+| HTTP ingress | Starlette + Uvicorn | ASGI streaming, loopback binding, small surface |
+| Upstream HTTP | `httpx` | Async streaming, timeouts, connection pooling |
+| Configuration | `tomllib` + frozen dataclasses + explicit validator | No extra dependency; exact field paths; validator controls error text and redaction (ADR 0003) |
+| Logging | stdlib `logging` + JSONL handler | Metadata-only records with one redactor |
+| Tests | `pytest`, `pytest-asyncio`, `coverage.py` | Pure-function unit tests and in-process e2e |
+| Static checks | `ruff`, `mypy` | Fast formatting, lint, and type checks |
+| CI | GitHub Actions | Required `check` and `e2e` jobs |
+
+`uv` replaces pip and virtualenv management; `uv run` and `uv tool install .`
+are both supported. No database, container, or hosted service is involved.
+
+## Modules
+
+Each module has a small interface and hides substantial behavior. Tests go
+through the interface only.
+
+| Module | Interface | Hides |
+|---|---|---|
+| `cli` | `main(argv) -> int`; `init(args)`, `serve(args)` | Argument parsing, file modes, token creation, signal handling, startup text |
+| `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider and route validation with field paths |
+| `routing` | `resolve(config, model) -> Route` | Exact then prefix-wildcard then `default` matching; upstream model mapping |
+| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)` | The protocol registry, startup validation of configured protocol names, and the preference order for a provider that exposes several protocols |
+| `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
+| `ingress.anthropic` | `parse(body) -> CanonicalRequest`, `encode_message(...)`, `encode_stream(...)` | Anthropic field parsing, canonical response construction, SSE event encoding |
+| `translation.openai` | `to_openai_request`, `to_anthropic_response`, `translate_stream` | All Anthropic-to-OpenAI and OpenAI-to-Anthropic mappings, including tool-call accumulation |
+| `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, streamed response passing |
+| `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult` | Chat Completions URL and auth, upstream SSE parsing, calls into `translation.openai` |
+| `service` | `create_app(config, token, logger) -> ASGI app` | Authentication order, body limit, request lifecycle, error rendering, cancellation, logging middleware |
+| `errors` | `error_response(status, type, message)`, `map_upstream(status, body)` | Anthropic error envelope and status-to-error-type mapping |
+| `logging` | `RequestLog.record(...)`, `redact(text) -> str` | JSONL sink, file and directory modes, credential and body redaction |
+
+Protocol-specific knowledge lives only in `ingress.anthropic`,
+`translation.openai`, `upstream.anthropic`, and `upstream.openai`. The service,
+auth, routing, logging, errors, and CLI see canonical requests and results, so
+a future official API or Codex ingress adds an adapter module and a
+registration line (ADR 0002).
+
+## Data
+
+Nothing long-lived is stored except three files, all under
+`~/.agent-router/`:
+
+| Path | Mode | Contents |
+|---|---|---|
+| `config.toml` | 0600 | Server host and port, providers with `api_key` and `anthropic_base_url`/`openai_base_url`, routes, logging level and path |
+| `token` | 0600 | The local access token: at least 32 random bytes, printed as `ANTHROPIC_AUTH_TOKEN` |
+| `logs/agent-router.log` | 0600 (directory 0700) | One JSONL record per request, plus startup records; no bodies, tool data, or secrets |
+
+Secrets exist only in the config file, the token file, and environment
+variables referenced by `${VAR}`. They are expanded into memory at load time,
+never written to logs, and masked by `logging.redact` everywhere else.
+
+The config uses nested TOML tables. A route pattern is an exact model name or a
+trailing-`*` prefix wildcard; `default` is the reserved fallback key. Each
+route names the provider's upstream `model`; Claude Code's model name is never
+sent implicitly because third-party providers, including Anthropic-compatible
+ones such as a llama.cpp host serving DeepSeek, expect their own model name. At
+least one of `anthropic_base_url` and `openai_base_url` is required per
+provider; the presence of `anthropic_base_url` makes the
+Anthropic-compatible protocol available and preferred.
+
+```toml
+[server]
+host = "127.0.0.1"
+port = 8787
+
+[providers.example-anthropic]
+api_key = "${EXAMPLE_API_KEY}"
+anthropic_base_url = "https://provider.example.com"
+
+[providers.example-openai]
+api_key = "${EXAMPLE_OPENAI_KEY}"
+openai_base_url = "https://provider.example.com/v1"
+
+[routes."claude-*"]
+provider = "example-anthropic"
+model = "deepseek-r1"
+
+[routes.default]
+provider = "example-openai"
+model = "gpt-compatible-model"
+
+[logging]
+level = "info"
+```
+
+## Repository layout
+
+```
+pyproject.toml            Package metadata, dependencies, entry point
+uv.lock                   Reproducible dependency lock
+Makefile                  `check` and `e2e`
+src/agent_router/
+  cli.py                  `init` and `serve`
+  config.py               Config loading and validation
+  routing.py              Route resolution and protocol preference
+  adapters.py             Protocol adapter registry
+  auth.py                 Token creation, loading, and comparison
+  ingress/anthropic.py    Anthropic request parsing and response/SSE encoding
+  translation/openai.py   Anthropic <-> OpenAI protocol translation (pure)
+  upstream/anthropic.py   Anthropic-compatible upstream client
+  upstream/openai.py      OpenAI-compatible upstream client
+  service.py              ASGI app, middleware, request lifecycle
+  errors.py               Anthropic error envelope and upstream mapping
+  logging.py              JSONL request log and redactor
+  __main__.py             `python -m agent_router`
+tests/
+  unit/                   Pure-module tests
+  e2e/                    Router plus mock upstream servers
+scripts/
+  check_secrets.py        Secret scan used by `make check`
+  check-docs.py           Document contract check copied from the plugin template
+.github/workflows/ci.yml  `check` and `e2e` jobs, required on `main`
+docs/                     Requirements, this document, ADRs, module notes, backlog
+CLAUDE.md                 Commands and rules for a fresh build context
+README.md                 User setup and Claude Code instructions
+```
+
+## Make targets
+
+| Target | Contents |
+|---|---|
+| `make check` | `uv sync --frozen`; `uv run ruff format --check`; `uv run ruff check`; `uv run mypy src`; `uv run pytest tests/unit` with an 85% line-coverage floor over `src/agent_router`; `uv run python scripts/check_secrets.py`; `python3 scripts/check-docs.py` |
+| `make e2e` | `pytest tests/e2e`; each test starts the ASGI app in-process or on an ephemeral loopback port and a mock upstream with `uvicorn`; no Internet access and no real keys |
+
+CI runs both on every pull request as the required checks `check` and `e2e`,
+and both are required on `main` through branch protection. The walking
+skeleton sets this up.
+
+## Testing
+
+| Level | Covers | How |
+|---|---|---|
+| Unit | Config parsing, env expansion, permission checks, route matching, protocol preference, adapter registry, both translation directions, stream event encoding, error mapping, redactor | `pytest`; pure functions called directly; no sockets |
+| End to end | Auth, health, non-streaming and streaming text, tool round trips, error status mapping, timeouts, body limit, redaction, both upstream protocols and the both-protocol preference | `pytest` + `pytest-asyncio`; real ASGI app and mock `uvicorn` upstreams on loopback |
+
+The coverage floor is 85% of `src/agent_router` lines. CLI glue and Uvicorn
+wiring are exercised in e2e rather than unit tests. Every acceptance criterion
+in the backlog becomes at least one test.
+
+## Deployment
+
+agent-router runs on the user's macOS or Linux machine; there is no hosted
+deployment. Users install it from a checkout or tag with
+`uv tool install .` (or run `uv run agent-router`), then run `init` and
+`serve`. A release is a Git tag cut only after `make check` and `make e2e` pass
+on `main`. Release verification is a local smoke run of `init`, `serve`,
+`GET /health`, and one request against a mock upstream, followed by the manual
+acceptance in the README with a real third-party provider (requirement 47).
+
+## Decisions without an ADR
+
+- **Stream, never buffer.** Streaming responses forward each upstream event as
+  it arrives; buffering would break Claude Code's incremental output (R18,
+  R32).
+- **Prefer the Anthropic-compatible endpoint.** The adapter registry owns a
+  protocol preference order, so a provider that exposes both always takes the
+  path with less translation and routing never hardcodes a protocol name; the
+  chosen protocol is logged (R23, R39).
+- **Stateless process.** Configuration is re-read only at startup; there is no
+  hot reload, database, or background worker (out of scope; R29).
+- **Local security boundary.** Loopback binding plus a per-install token is the
+  whole authentication model; TLS and remote deployment are out of scope
+  (R10, R11).
