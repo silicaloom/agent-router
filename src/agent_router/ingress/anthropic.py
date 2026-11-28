@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
-from ..adapters import CanonicalRequest
+from ..adapters import CanonicalRequest, SseEvent
 from ..errors import RequestValidationError
 
 _FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta")
@@ -48,3 +49,12 @@ class AnthropicIngress:
     def encode_message(self, message: dict[str, Any]) -> dict[str, Any]:
         """Return the Anthropic-compatible body unchanged (R24)."""
         return message
+
+    def encode_count_tokens(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Return the Anthropic-compatible token count unchanged."""
+        return body
+
+    def encode_stream(self, event: SseEvent) -> bytes:
+        """Encode one event as an Anthropic SSE frame."""
+        data = json.dumps(event.data, ensure_ascii=False, separators=(",", ":"))
+        return f"event: {event.event}\ndata: {data}\n\n".encode()

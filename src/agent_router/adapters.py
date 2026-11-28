@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -33,12 +33,48 @@ class CanonicalRequest:
         return replace(self, upstream_model=model)
 
 
+@dataclass
+class Usage:
+    """Token counts the log records, and the estimate flag.
+
+    The upstream adapter fills this even while a stream is being consumed, so
+    the service reads the final counts after the stream ends.
+    """
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    estimated: bool = False
+
+
+@dataclass(frozen=True)
+class SseEvent:
+    """One server-sent event in the client's event vocabulary."""
+
+    event: str
+    data: dict[str, Any]
+
+
 @dataclass(frozen=True)
 class UpstreamResult:
     """A decoded upstream response, before the ingress encodes it."""
 
     status: int
     body: dict[str, Any]
+    usage: Usage = field(default_factory=Usage)
+
+
+@dataclass(frozen=True)
+class UpstreamStream:
+    """A successful streaming upstream response.
+
+    ``events`` are decoded into the client event vocabulary by the upstream
+    adapter; the ingress encodes them as SSE. ``usage`` is updated by the
+    producer as ``events`` is consumed.
+    """
+
+    status: int
+    events: AsyncIterator[SseEvent]
+    usage: Usage = field(default_factory=Usage)
 
 
 class IngressAdapter(Protocol):
@@ -52,14 +88,25 @@ class IngressAdapter(Protocol):
     def encode_message(self, message: dict[str, Any]) -> dict[str, Any]:
         """Encode a non-streaming response."""
 
+    def encode_count_tokens(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Encode a token-count response."""
+
+    def encode_stream(self, event: SseEvent) -> bytes:
+        """Encode one stream event as the client's wire format."""
+
 
 class UpstreamAdapter(Protocol):
     """Send a canonical request to one provider protocol."""
 
     async def send(
         self, request: CanonicalRequest, provider: Provider, timeout: float
-    ) -> UpstreamResult:
+    ) -> UpstreamResult | UpstreamStream:
         """Return the decoded upstream response."""
+
+    async def count_tokens(
+        self, request: CanonicalRequest, provider: Provider, timeout: float
+    ) -> UpstreamResult:
+        """Return the upstream token count for ``request``."""
 
 
 _INGRESS: dict[str, IngressAdapter] = {}

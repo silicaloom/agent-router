@@ -17,7 +17,9 @@ file is not gated.
   block: it declares one Anthropic-compatible-only provider and one
   OpenAI-only provider, uses `${ENV_VAR}` placeholders only, and gives each
   exact route an upstream `model`. It therefore loads as soon as the two
-  environment variables exist (R2).
+  environment variables exist (R2). The optional `timeout_seconds` and
+  `max_body_bytes` fields appear as commented lines with their defaults, so a
+  user can find them without changing a working sample (R15).
 - **Exit codes.** `--version` and a successful `init` exit 0; a configuration
   or token error prints one redacted `error:` line to stderr and exits 1.
   Argument errors are argparse's exit 2 with usage (R1, R4).

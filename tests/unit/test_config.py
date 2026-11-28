@@ -287,6 +287,60 @@ def test_server_port_is_required(
     assert "server.port" in str(error.value)
 
 
+def test_timeout_and_body_limit_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FIRST_KEY", "resolved-key")
+    path = write_config(tmp_path, BASE)
+
+    loaded = config.load(path)
+
+    assert loaded.timeout_seconds == 120.0
+    assert loaded.max_body_bytes == 32 * 1024 * 1024
+
+
+def test_timeout_and_body_limit_are_configurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FIRST_KEY", "resolved-key")
+    path = write_config(
+        tmp_path,
+        BASE.replace(
+            "    port = 8787",
+            "    port = 8787\n    timeout_seconds = 2.5\n    max_body_bytes = 1024",
+        ),
+    )
+
+    loaded = config.load(path)
+
+    assert loaded.timeout_seconds == 2.5
+    assert loaded.max_body_bytes == 1024
+
+
+@pytest.mark.parametrize(
+    ("line", "field"),
+    [
+        ("timeout_seconds = 0", "server.timeout_seconds"),
+        ("timeout_seconds = -1", "server.timeout_seconds"),
+        ('timeout_seconds = "fast"', "server.timeout_seconds"),
+        ("max_body_bytes = 0", "server.max_body_bytes"),
+        ('max_body_bytes = "big"', "server.max_body_bytes"),
+    ],
+)
+def test_invalid_limits_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, field: str
+) -> None:
+    monkeypatch.setenv("FIRST_KEY", "resolved-key")
+    path = write_config(
+        tmp_path, BASE.replace("    port = 8787", f"    port = 8787\n    {line}")
+    )
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    assert field in str(error.value)
+
+
 def test_anthropic_messages_url_appends_version_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -13,10 +13,25 @@ This file is not gated.
   ADR 0002). The ingress adapter selects only protocol headers
   (`anthropic-version`, `anthropic-beta`); authentication and unrelated client
   headers never enter the canonical request (R26).
-- **Upstream result.** `UpstreamResult` carries the upstream HTTP status and
-  the decoded JSON object. Protocol-specific decoding stays in the upstream
-  adapter; the service maps the status and asks the ingress adapter to encode
-  the body, so the service never parses a provider protocol.
+- **Upstream result.** `UpstreamResult` carries the upstream HTTP status, the
+  decoded JSON object, and the `Usage` the adapter extracted. Protocol-specific
+  decoding stays in the upstream adapter; the service maps the status and asks
+  the ingress adapter to encode the body, so the service never parses a
+  provider protocol.
+- **Stream events.** A successful stream returns `UpstreamStream`: the status,
+  an async iterator of `SseEvent` (an event name and decoded data), and a
+  mutable `Usage`. The upstream adapter decodes the provider's wire protocol
+  into these events; the ingress adapter re-encodes them for the client. The
+  service forwards events one at a time and reads `Usage` after the iterator
+  ends, so the request log carries the final token counts without the service
+  inspecting an event's payload.
+- **Token counts.** `count_tokens` is an upstream operation of its own rather
+  than a flag on `send`, because one protocol answers the request and another
+  may answer it locally. The service chooses only the adapter, never the
+  protocol name.
+- **Ingress encoding.** `encode_count_tokens` and `encode_stream` are the
+  ingress counterparts of `encode_message`; each returns the client's wire
+  shape, keeping protocol shapes out of the service.
 - **Registry lifetime.** The registry is process-local and in memory. Built-in
   adapters are registered by `service.create_app`, so a test or a future
   protocol can register an adapter without importing the concrete modules.

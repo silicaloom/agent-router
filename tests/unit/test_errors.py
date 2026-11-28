@@ -38,6 +38,9 @@ def test_error_response_redacts_the_message() -> None:
         (404, "not_found_error"),
         (429, "rate_limit_error"),
         (500, "api_error"),
+        (502, "api_error"),
+        (503, "api_error"),
+        (504, "api_error"),
     ],
 )
 def test_map_upstream_preserves_status_classification(

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import secrets
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,7 @@ import pytest
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from agent_router import auth, config, service
@@ -29,6 +31,8 @@ MESSAGE = {
     "stop_sequence": None,
     "usage": {"input_tokens": 3, "output_tokens": 2},
 }
+
+COUNT_TOKENS = {"input_tokens": 42}
 
 
 class ServerThread:
@@ -71,6 +75,7 @@ class ServerThread:
 
 @dataclass
 class RecordedRequest:
+    path: str
     body: dict[str, Any]
     headers: dict[str, str]
 
@@ -78,6 +83,7 @@ class RecordedRequest:
 @dataclass
 class Recorder:
     requests: list[RecordedRequest] = field(default_factory=list)
+    finished: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass
@@ -93,17 +99,113 @@ class MockUpstream:
         self.server.stop()
 
 
-def start_mock_upstream(response_body: dict[str, Any] | None = None) -> MockUpstream:
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+async def _stream_events(recorder: Recorder, stream_delay: float) -> Any:
+    yield _sse(
+        "message_start",
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg_stream",
+                "type": "message",
+                "role": "assistant",
+                "model": "upstream-model",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 3, "output_tokens": 0},
+            },
+        },
+    )
+    yield _sse(
+        "content_block_start",
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        },
+    )
+    yield _sse(
+        "content_block_delta",
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "hello "},
+        },
+    )
+    await asyncio.sleep(stream_delay)
+    yield _sse(
+        "content_block_delta",
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "world"},
+        },
+    )
+    yield _sse(
+        "content_block_stop",
+        {"type": "content_block_stop", "index": 0},
+    )
+    yield _sse(
+        "message_delta",
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+            "usage": {"output_tokens": 2},
+        },
+    )
+    yield _sse("message_stop", {"type": "message_stop"})
+    recorder.finished.set()
+
+
+def start_mock_upstream(
+    response_body: dict[str, Any] | None = None,
+    *,
+    status: int = 200,
+    delay: float = 0.0,
+    stream_delay: float = 0.4,
+) -> MockUpstream:
     recorder = Recorder()
 
-    async def messages(request: Request) -> JSONResponse:
+    async def messages(request: Request) -> Any:
         body = await request.json()
         recorder.requests.append(
-            RecordedRequest(body=body, headers=dict(request.headers))
+            RecordedRequest(
+                path=request.url.path, body=body, headers=dict(request.headers)
+            )
         )
+        if delay:
+            await asyncio.sleep(delay)
+        if status >= 400:
+            return JSONResponse(
+                {"type": "error", "error": {"message": "upstream-error-body"}},
+                status_code=status,
+            )
+        if body.get("stream"):
+            return StreamingResponse(
+                _stream_events(recorder, stream_delay),
+                media_type="text/event-stream",
+            )
         return JSONResponse(response_body or MESSAGE)
 
-    app = Starlette(routes=[Route("/v1/messages", messages, methods=["POST"])])
+    async def count_tokens(request: Request) -> JSONResponse:
+        body = await request.json()
+        recorder.requests.append(
+            RecordedRequest(
+                path=request.url.path, body=body, headers=dict(request.headers)
+            )
+        )
+        return JSONResponse(COUNT_TOKENS)
+
+    app = Starlette(
+        routes=[
+            Route("/v1/messages", messages, methods=["POST"]),
+            Route("/v1/messages/count_tokens", count_tokens, methods=["POST"]),
+        ]
+    )
     return MockUpstream(server=ServerThread(app).start(), recorder=recorder)
 
 
@@ -127,23 +229,36 @@ def write_config(
     anthropic_base_url: str,
     api_key: str,
     log_path: Path | None = None,
+    routes: dict[str, str] | None = None,
+    timeout_seconds: float | None = None,
+    max_body_bytes: int | None = None,
 ) -> Path:
     logging = 'level = "info"'
     if log_path is not None:
         logging += f'\npath = "{log_path}"'
-    text = f"""
+    server = f"""
 [server]
 host = "127.0.0.1"
 port = {port}
+"""
+    if timeout_seconds is not None:
+        server += f"timeout_seconds = {timeout_seconds}\n"
+    if max_body_bytes is not None:
+        server += f"max_body_bytes = {max_body_bytes}\n"
 
+    route_text = ""
+    for pattern, model in (routes or {"claude-sonnet-4-5": "upstream-model"}).items():
+        route_text += f"""
+[routes."{pattern}"]
+provider = "mock"
+model = "{model}"
+"""
+    text = f"""{server}
 [providers.mock]
 api_key = "{api_key}"
 anthropic_base_url = "{anthropic_base_url}"
 
-[routes.claude-sonnet-4-5]
-provider = "mock"
-model = "upstream-model"
-
+{route_text}
 [logging]
 {logging}
 """
@@ -152,7 +267,7 @@ model = "upstream-model"
 
 @dataclass
 class RouterHarness:
-    upstream: MockUpstream
+    upstream: MockUpstream | None
     server: ServerThread
     config: config.Config
     token: str
@@ -160,24 +275,46 @@ class RouterHarness:
     log_path: Path
 
 
+def _stop(harness: RouterHarness) -> None:
+    harness.server.stop()
+    if harness.upstream is not None:
+        harness.upstream.stop()
+
+
 @pytest.fixture
-def router(tmp_path: Path) -> Iterator[RouterHarness]:
-    api_key = "provider-" + secrets.token_urlsafe(16)
-    upstream = start_mock_upstream()
-    log_path = tmp_path / "logs" / "agent-router.log"
-    config_path = write_config(
-        tmp_path / "config.toml",
-        port=free_port(),
-        anthropic_base_url=upstream.base_url,
-        api_key=api_key,
-        log_path=log_path,
-    )
-    loaded = config.load(config_path)
-    token = auth.generate_token()
-    app = service.create_app(loaded, token, RequestLog(loaded.logging.path))
-    server = ServerThread(app, port=loaded.port).start()
-    try:
-        yield RouterHarness(
+def router_factory(tmp_path: Path) -> Iterator[Callable[..., RouterHarness]]:
+    started: list[RouterHarness] = []
+
+    def make(
+        *,
+        upstream: MockUpstream | None = None,
+        anthropic_base_url: str | None = None,
+        routes: dict[str, str] | None = None,
+        timeout_seconds: float | None = None,
+        max_body_bytes: int | None = None,
+    ) -> RouterHarness:
+        api_key = "provider-" + secrets.token_urlsafe(16)
+        if anthropic_base_url is None:
+            if upstream is None:
+                upstream = start_mock_upstream()
+            anthropic_base_url = upstream.base_url
+        index = len(started)
+        log_path = tmp_path / "logs" / f"agent-router-{index}.log"
+        config_path = write_config(
+            tmp_path / f"config-{index}.toml",
+            port=free_port(),
+            anthropic_base_url=anthropic_base_url,
+            api_key=api_key,
+            log_path=log_path,
+            routes=routes,
+            timeout_seconds=timeout_seconds,
+            max_body_bytes=max_body_bytes,
+        )
+        loaded = config.load(config_path)
+        token = auth.generate_token()
+        app = service.create_app(loaded, token, RequestLog(loaded.logging.path))
+        server = ServerThread(app, port=loaded.port).start()
+        harness = RouterHarness(
             upstream=upstream,
             server=server,
             config=loaded,
@@ -185,6 +322,16 @@ def router(tmp_path: Path) -> Iterator[RouterHarness]:
             api_key=api_key,
             log_path=log_path,
         )
+        started.append(harness)
+        return harness
+
+    try:
+        yield make
     finally:
-        server.stop()
-        upstream.stop()
+        for harness in started:
+            _stop(harness)
+
+
+@pytest.fixture
+def router(router_factory: Callable[..., RouterHarness]) -> RouterHarness:
+    return router_factory()

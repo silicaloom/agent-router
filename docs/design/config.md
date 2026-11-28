@@ -17,6 +17,12 @@ file is not gated.
 - **Unknown fields.** Unknown keys at any level are validation errors with the
   field path. This catches typos and makes schema extensions deliberate; future
   protocol fields are added to the schema, not silently accepted (R42).
+- **Limits.** `server.timeout_seconds` (default 120) is the per-request
+  upstream timeout that produces 504, and `server.max_body_bytes` (default
+  32 MiB) is the request-body limit that produces 413. Both are validated at
+  startup, so a bad value fails `serve` instead of changing behavior per
+  request. A zero or negative value is rejected; a boolean is not a number
+  (R15).
 - **Route patterns.** A key ending in `*` is a prefix wildcard, any other key
   is an exact match, and `default` is reserved for the fallback. A model name
   equal to a reserved key results in a startup error rather than ambiguous

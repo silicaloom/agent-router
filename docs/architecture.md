@@ -15,13 +15,13 @@ agent-router is a local ASGI service wrapped by a CLI. `agent-router init`
 writes a 0600 TOML config and a 0600 local token. `agent-router serve` loads and
 validates the config, resolves the token, registers protocol adapters, binds
 `127.0.0.1`, and runs an HTTP server. A Claude Code request to
-`POST /v1/messages` passes, in order, through token authentication, body-size
-and JSON checks, the Anthropic ingress adapter (which parses the request into a
-canonical request), the route resolver (which selects a provider and upstream
-model), protocol selection (which prefers the provider's Anthropic-compatible
-endpoint and otherwise uses its OpenAI-compatible endpoint), the selected
-upstream adapter, and the ingress adapter again to encode the canonical
-response or SSE events. An OpenAI-compatible upstream runs the canonical
+`POST /v1/messages` or `POST /v1/messages/count_tokens` passes, in order,
+through token authentication, body-size and JSON checks, the Anthropic ingress
+adapter (which parses the request into a canonical request), the route resolver
+(which selects a provider and upstream model), protocol selection (which prefers
+the provider's Anthropic-compatible endpoint and otherwise uses its
+OpenAI-compatible endpoint), the selected upstream adapter, and the ingress
+adapter again to encode the canonical response, token count, or SSE events. An OpenAI-compatible upstream runs the canonical
 request through the OpenAI translation on the way out and the response or
 stream back through it on the way in. One request logger records metadata only,
 through a redactor shared by the log file, stdout, stderr, and error bodies.
@@ -57,11 +57,11 @@ through the interface only.
 | `cli` | `main(argv) -> int`; `init(args)`, `serve(args)` | Argument parsing, file modes, token creation, signal handling, startup text |
 | `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider and route validation with field paths |
 | `routing` | `resolve(config, model) -> Route` | Exact then prefix-wildcard then `default` matching; upstream model mapping |
-| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`; `CanonicalRequest`, `UpstreamResult` | The canonical request/result model, the protocol registry, startup validation of configured protocol names, and the preference order for a provider that exposes several protocols |
+| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model, the protocol registry, startup validation of configured protocol names, and the preference order for a provider that exposes several protocols |
 | `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
-| `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_stream(...)` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
+| `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_count_tokens(...)`, `encode_stream(event) -> bytes` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
 | `translation.openai` | `to_openai_request`, `to_anthropic_response`, `translate_stream` | All Anthropic-to-OpenAI and OpenAI-to-Anthropic mappings, including tool-call accumulation |
-| `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, streamed response passing |
+| `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream`, `count_tokens(...) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, SSE parsing and usage collection, streamed response passing |
 | `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult` | Chat Completions URL and auth, upstream SSE parsing, calls into `translation.openai` |
 | `service` | `create_app(config, token, logger) -> ASGI app` | Authentication order, body limit, request lifecycle, error rendering, cancellation, logging middleware |
 | `errors` | `error_response(status, type, message)`, `map_upstream(status)` | Anthropic error envelope, redacted messages, and status-to-error-type mapping |
@@ -80,7 +80,7 @@ Nothing long-lived is stored except three files, all under
 
 | Path | Mode | Contents |
 |---|---|---|
-| `config.toml` | 0600 | Server host and port, providers with `api_key` and `anthropic_base_url`/`openai_base_url`, routes, logging level and path |
+| `config.toml` | 0600 | Server host and port, upstream timeout and body limit, providers with `api_key` and `anthropic_base_url`/`openai_base_url`, routes, logging level and path |
 | `token` | 0600 | The local access token: at least 32 random bytes, printed as `ANTHROPIC_AUTH_TOKEN` |
 | `logs/agent-router.log` | 0600 (directory 0700) | One JSONL record per request, plus startup records; no bodies, tool data, or secrets |
 
@@ -101,6 +101,10 @@ Anthropic-compatible protocol available and preferred.
 [server]
 host = "127.0.0.1"
 port = 8787
+# Upstream timeout in seconds (default 120) and request-body limit in bytes
+# (default 33554432). Both are optional.
+# timeout_seconds = 120
+# max_body_bytes = 33554432
 
 [providers.example-anthropic]
 api_key = "${EXAMPLE_API_KEY}"
@@ -191,6 +195,19 @@ acceptance in the README with a real third-party provider (requirement 47).
 - **Stream, never buffer.** Streaming responses forward each upstream event as
   it arrives; buffering would break Claude Code's incremental output (R18,
   R32).
+- **Canonical stream events.** The upstream adapter decodes the provider's
+  stream into `SseEvent` values and collects `Usage` while they flow; the
+  ingress adapter encodes them for the client. The service forwards events one
+  at a time and never parses an event payload, and it writes the single request
+  record from the response generator so the record can carry the tokens of a
+  completed stream (R36).
+- **One handler, two operations.** Messages and `count_tokens` share the
+  authentication, body limit, routing, logging, and error path. The operation
+  selects only the upstream adapter call and the ingress encoder, so a new
+  operation does not duplicate the lifecycle (R19, R39).
+- **Limits are configuration.** The 32 MiB body limit and the 120-second
+  upstream timeout are validated `server` fields rather than constants, so a
+  deployment can tune them and a bad value fails startup (R15).
 - **Prefer the Anthropic-compatible endpoint.** The adapter registry owns a
   protocol preference order, so a provider that exposes both always takes the
   path with less translation and routing never hardcodes a protocol name; the

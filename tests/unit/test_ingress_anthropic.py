@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from agent_router.adapters import SseEvent
 from agent_router.errors import RequestValidationError
 from agent_router.ingress.anthropic import AnthropicIngress
 
@@ -78,3 +81,28 @@ def test_encode_message_returns_the_anthropic_body_unchanged() -> None:
     }
 
     assert AnthropicIngress().encode_message(message) == message
+
+
+def test_encode_count_tokens_returns_the_body_unchanged() -> None:
+    body = {"input_tokens": 42}
+
+    assert AnthropicIngress().encode_count_tokens(body) == body
+
+
+def test_encode_stream_produces_a_valid_sse_event() -> None:
+    event = SseEvent(
+        event="content_block_delta",
+        data={
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "hello"},
+        },
+    )
+
+    encoded = AnthropicIngress().encode_stream(event)
+
+    text = encoded.decode("utf-8")
+    assert text.startswith("event: content_block_delta\ndata: ")
+    assert text.endswith("\n\n")
+    (data_line,) = [line for line in text.splitlines() if line.startswith("data: ")]
+    assert json.loads(data_line.removeprefix("data: ")) == event.data
