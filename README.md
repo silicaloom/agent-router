@@ -52,6 +52,10 @@ provider = "my-openai"
 model = "provider-model-name"
 ```
 
+The `openai_base_url` includes the provider's version segment, such as `/v1`
+or `/api/v3`; agent-router appends only `/chat/completions`. A bare host gets
+the conventional `/v1`.
+
 A provider that declares `anthropic_base_url` uses that endpoint without
 translation, even when `openai_base_url` is also present. A provider that
 declares only `openai_base_url` has its requests and responses translated.

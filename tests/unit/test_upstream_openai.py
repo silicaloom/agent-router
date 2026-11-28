@@ -126,6 +126,37 @@ async def test_a_base_url_without_v1_gets_one_version(
     assert str(seen[0].url) == CHAT_COMPLETIONS_URL
 
 
+async def test_a_base_url_with_a_versioned_path_appends_only_the_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(sent: httpx.Request) -> httpx.Response:
+        seen.append(sent)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    install_transport(monkeypatch, handler)
+
+    await OpenAIUpstream().send(
+        request(), provider("https://upstream.example.com/api/plan/v3"), 10.0
+    )
+
+    assert (
+        str(seen[0].url) == "https://upstream.example.com/api/plan/v3/chat/completions"
+    )
+
+
 async def test_a_streaming_non_success_status_is_returned_for_mapping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

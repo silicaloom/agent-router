@@ -4,8 +4,10 @@ Decisions inside `agent_router.upstream.openai`, within the approved
 architecture. This file is not gated.
 
 - **URL and auth.** Config stores the provider's `openai_base_url` without a
-  trailing slash; this adapter builds `/v1/chat/completions`, adding `/v1`
-  only when the base does not already end with it (R25). The only headers are
+  trailing slash. The base carries the provider's own version segment, so this
+  adapter appends only `/chat/completions`; a base with a path such as `/v1` or
+  `/api/plan/v3` is used as given, and a bare origin gets
+  `/v1/chat/completions` (R25). The only headers are
   `content-type` and the provider's `Authorization: Bearer <api_key>`; the
   client's token, cookies, `anthropic-beta`, and unrelated headers are never
   forwarded (R26).

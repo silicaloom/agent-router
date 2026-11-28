@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -203,11 +204,16 @@ def _decode_chunk(raw: str, provider: Provider, url: str) -> dict[str, Any]:
 
 
 def _chat_completions_url(provider: Provider) -> str:
-    """Build the Chat Completions URL without duplicating a ``/v1`` in the base."""
+    """Build the Chat Completions URL from the provider's base URL.
+
+    A base URL with its own path already carries the provider's version
+    segment (``/v1``, ``/api/plan/v3``), so only the endpoint is appended.
+    A bare origin gets the conventional ``/v1`` as well.
+    """
     base = provider.base_url("openai")
-    if base.endswith("/v1"):
-        return f"{base}/chat/completions"
-    return f"{base}/v1/chat/completions"
+    if urlsplit(base).path in ("", "/"):
+        return f"{base}/v1/chat/completions"
+    return f"{base}/chat/completions"
 
 
 def _headers(provider: Provider) -> dict[str, str]:
