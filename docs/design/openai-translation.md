@@ -1,0 +1,61 @@
+# OpenAI translation module
+
+Decisions inside `agent_router.translation.openai`, within the approved
+architecture. This file is not gated.
+
+- **Two views of a request.** The canonical request keeps the original
+  Anthropic JSON for the pass-through path and a normalized view for
+  translation. The translation module reads only the normalized view.
+- **System prompt.** A string becomes one OpenAI system message. An array of
+  text blocks is joined with `"\n\n"` into one system message; non-text blocks
+  in `system` are unsupported and produce the same 400 as other unsupported
+  content.
+- **Text content.** Anthropic text blocks in a message are joined with
+  `"\n\n"` into the OpenAI content string. Tool-use and tool-result blocks are
+  handled separately below.
+- **Tool use.** Each `tool_use` block becomes an entry in the assistant
+  message's `tool_calls`, with `id` preserved, the tool name, and
+  `arguments` serialized as compact JSON. If an assistant message mixes text
+  and tool use, both are sent in the same message, with `content` null when
+  there is no text.
+- **Tool results.** Anthropic delivers results in a user message. Each
+  `tool_result` becomes one OpenAI `tool` message carrying `tool_call_id`
+  (the original `tool_use` id) and the joined text content. Tool messages
+  precede any plain user text from the same Anthropic message, because OpenAI
+  requires tool responses immediately after the tool call. Images or documents
+  inside a result return 400 (R35).
+- **Tools and choice.** Anthropic `input_schema` maps to OpenAI `parameters`
+  unchanged, with `description` copied. `tool_choice` maps `auto` to `auto`,
+  `any` to `required`, `{type: tool, name}` to a specific function, and `none`
+  to `none`. `disable_parallel_tool_use: true` maps to
+  `parallel_tool_calls: false`.
+- **Scalar fields.** `stop_sequences` becomes `stop`, `max_tokens` is passed as
+  `max_tokens`, and `temperature`/`top_p` pass through. `n` is always 1.
+  Streaming sets `stream_options.include_usage: true`. `metadata`,
+  `cache_control`, `thinking`, and `anthropic-beta` are dropped (R33, R34).
+- **Responses.** OpenAI `message.content` text becomes one Anthropic `text`
+  block when non-empty; `tool_calls` each become a `tool_use` block whose
+  `input` is the parsed argument JSON. A malformed argument object is a
+  translation error: a non-streaming request returns 502 `api_error`, and a
+  stream emits an Anthropic `error` event and stops (R30).
+- **Finish reasons.** Map `stop` to `end_turn`, `length` to `max_tokens`,
+  `tool_calls` to `tool_use`, and `content_filter` to `end_turn` with a logged
+  warning. A missing finish reason at a clean stream end is `end_turn` (R30,
+  R32).
+- **Streaming tool calls.** OpenAI sends tool-call deltas keyed by `index` and
+  a stable `id`/name. Allocate one Anthropic content block per tool index in
+  first-appearance order, starting after any text block. Emit
+  `content_block_start` on the first fragment for that index and
+  `input_json_delta` for every later argument fragment. Close each block at
+  stream end, or when a later text block forces the open tool block to close.
+  Send at least two interleaved calls correctly; if the final argument JSON is
+  invalid, emit an Anthropic `error` event rather than an empty tool input
+  (R31, R32).
+- **Text streaming.** Open a text block at index 0 on the first
+  `delta.content`; emit `text_delta` per fragment; close it before the first
+  tool block. If text resumes after tool blocks, open a new text block at the
+  next index rather than reopening a closed one (R32).
+- **Usage.** Map `prompt_tokens`/`completion_tokens` to
+  `input_tokens`/`output_tokens`. Report usage in `message_delta` for streams.
+  When the upstream omits usage, estimate with `ceil(characters / 4)` for each
+  side and mark `usage_estimated` in the log (R33).
