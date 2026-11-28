@@ -1,6 +1,6 @@
 # Architecture
 
-Status: Approved
+Status: Draft
 
 How agent-router is built. What it must do is in
 [requirements.md](requirements.md). Reasons for the decisions that are costly
@@ -23,8 +23,9 @@ the provider's Anthropic-compatible endpoint and otherwise uses its
 OpenAI-compatible endpoint), the selected upstream adapter, and the ingress
 adapter again to encode the canonical response, token count, or SSE events. An OpenAI-compatible upstream runs the canonical
 request through the OpenAI translation on the way out and the response or
-stream back through it on the way in. One request logger records metadata only,
-through a redactor shared by the log file, stdout, stderr, and error bodies.
+stream back through it on the way in. One request logger records metadata and
+the upstream error message allowed by R48, through a redactor shared by the
+log file, stdout, stderr, and error bodies.
 
 The canonical request keeps the original Anthropic JSON plus the routing fields
 the service needs: the client model name, the streaming flag, the selected
@@ -59,15 +60,15 @@ through the interface only.
 | `cli` | `main(argv) -> int`; `init(args)`, `serve(args)` | Argument parsing, file modes, token creation, signal handling, startup text |
 | `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider and route validation with field paths, and generic parsing of `<protocol>_base_url` fields |
 | `routing` | `resolve(config, model) -> Route` | Exact then prefix-wildcard then `default` matching; upstream model mapping |
-| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`, `validate_protocols(config)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model, the protocol registry, startup validation of configured protocol names, and the registration-order preference for a provider that exposes several protocols |
+| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`, `validate_protocols(config)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model including the upstream error message, the protocol registry, startup validation of configured protocol names, and the registration-order preference for a provider that exposes several protocols |
 | `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
 | `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_count_tokens(...)`, `encode_stream(event) -> bytes` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
 | `translation.openai` | `to_openai_request`, `to_anthropic_response`, `translate_stream` | All Anthropic-to-OpenAI and OpenAI-to-Anthropic mappings, including tool-call accumulation |
-| `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream`, `count_tokens(...) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, SSE parsing and usage collection, streamed response passing |
-| `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream` | Chat Completions URL and auth, upstream SSE parsing, calls into `translation.openai` for buffered and streamed responses |
-| `service` | `create_app(config, token, logger) -> ASGI app` | Authentication order, body limit, request lifecycle, error rendering, cancellation, logging middleware |
+| `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream`, `count_tokens(...) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, SSE parsing and usage collection, streamed response passing, and upstream error message extraction |
+| `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream` | Chat Completions URL and auth, upstream SSE parsing, upstream error message extraction, calls into `translation.openai` for buffered and streamed responses |
+| `service` | `create_app(config, token, logger) -> ASGI app` | Authentication order, body limit, request lifecycle, error rendering with the upstream error message, cancellation, logging middleware |
 | `errors` | `error_response(status, type, message)`, `map_upstream(status)` | Anthropic error envelope, redacted messages, and status-to-error-type mapping |
-| `logging` | `RequestLog.record(...)`, `redact(text) -> str` | JSONL sink, file and directory modes, credential and body redaction |
+| `logging` | `RequestLog.record(...)`, `redact(text) -> str` | JSONL sink, file and directory modes, credential redaction, and the upstream error message field |
 
 Protocol-specific knowledge lives only in `ingress.anthropic`,
 `translation.openai`, `upstream.anthropic`, and `upstream.openai`. The service,
@@ -84,7 +85,7 @@ Nothing long-lived is stored except three files, all under
 |---|---|---|
 | `config.toml` | 0600 | Server host and port, upstream timeout and body limit, providers with `api_key` and one `<protocol>_base_url` per declared protocol, routes, logging level and path |
 | `token` | 0600 | The local access token: at least 32 random bytes, printed as `ANTHROPIC_AUTH_TOKEN` |
-| `logs/agent-router.log` | 0600 (directory 0700) | One JSONL record per request, plus startup records; no bodies, tool data, or secrets |
+| `logs/agent-router.log` | 0600 (directory 0700) | One JSONL record per request, plus startup records; no message bodies, tool data, or secrets, with the upstream error message allowed by R48 as the only body-derived field |
 
 Secrets exist only in the config file, the token file, and environment
 variables referenced by `${VAR}`. They are expanded into memory at load time,
@@ -220,6 +221,12 @@ acceptance in the README with a real third-party provider (requirement 47).
   less translation and routing never hardcodes a protocol name; the chosen
   protocol is logged (R23, R39). A protocol registered later is used only when
   the provider declares no earlier one.
+- **Upstream error diagnostics.** The upstream adapter extracts the body's
+  string `error.message` into `UpstreamResult`, so the service stays
+  protocol-agnostic. The service appends it, redacted, to the client error
+  message and logs it in its own field, which makes a provider's 4xx or 5xx
+  diagnosable from the response and the log without exposing the rest of the
+  body (R27, R37, R39, R48).
 - **Stateless process.** Configuration is re-read only at startup; there is no
   hot reload, database, or background worker (out of scope; R29).
 - **Local security boundary.** Loopback binding plus a per-install token is the

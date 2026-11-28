@@ -1,6 +1,6 @@
 # agent-router Requirements
 
-Status: Approved
+Status: Draft
 
 ## Goal
 
@@ -135,8 +135,9 @@ logging, or the CLI.
 27. Upstream non-2xx responses map to Anthropic error JSON while preserving
     the HTTP status: 401 to `authentication_error`, 403 to `permission_error`,
     404 to `not_found_error`, 429 to `rate_limit_error`, and 5xx to
-    `api_error`. An upstream body is returned only after the same redaction
-    applied to logs.
+    `api_error`. The error message names the provider and the status and, when
+    the upstream body has a string `error.message`, includes it after the same
+    redaction applied to logs; no other part of the upstream body is returned.
 28. An upstream connection failure returns 502 and a timeout returns 504; the
     message names the provider and upstream address, without keys.
 29. v1 does not implement fallback, automatic retry, load balancing, or a
@@ -179,16 +180,24 @@ logging, or the CLI.
 36. Each request appends one structured JSON Lines record to
     `~/.agent-router/logs/agent-router.log` with the time, request id, model,
     route, provider, chosen protocol, upstream model, duration, HTTP status,
-    streaming flag, input/output tokens, estimation flag, and error category.
+    streaming flag, input/output tokens, estimation flag, error category, and
+    the upstream error message when the response body has one.
 37. Logs never contain message bodies, system content, tool arguments or
     results, upstream API keys, the local access token, `Authorization` or
-    `x-api-key` headers, or a complete upstream response body. Everything
-    printed to stdout, stderr, or returned in error messages passes through the
-    same redactor, which replaces credential-shaped values and `Bearer ...`
-    with `[REDACTED]`.
+    `x-api-key` headers, or a complete upstream response body; the upstream
+    error message allowed by requirement 48 is the only upstream body content
+    a log may carry. Everything printed to stdout, stderr, or returned in
+    error messages passes through the same redactor, which replaces
+    credential-shaped values and `Bearer ...` with `[REDACTED]`.
 38. The log directory is mode 0700 and the log file mode 0600. The log level is
     configurable (default `info`), and even `debug` never records the sensitive
     content listed in requirement 37.
+48. An upstream error message is the upstream response body's `error.message`
+    when that value is a string. Both upstream protocols put it in a request
+    log field separate from the error category and in the client error
+    message; it passes through the same redactor and is limited to 500
+    characters after redaction. A body that is not JSON, or has no string
+    `error.message`, leaves the log field null and the client message generic.
 
 ### Extensibility
 
@@ -323,3 +332,7 @@ logging, or the CLI.
 - **Platform and distribution**: macOS and Linux, run from source.
 - **Access control**: bind only to `127.0.0.1` and require the local access
   token.
+- **Upstream error diagnostics**: both upstream protocols log and return the
+  upstream body's string `error.message`, redacted and capped at 500 characters;
+  the log keeps it in a field separate from the error category, and no other
+  upstream body content is logged or returned.

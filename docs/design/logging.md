@@ -9,9 +9,15 @@ This file is not gated.
   (R14, R36). The cost is one open per request, which is negligible beside the
   upstream call.
 - **Metadata only.** The record builder accepts caller-supplied fields; the
-  service passes only identifiers, status, duration, and token counts. It never
-  reads a message body for the record, so bodies, system prompts, and tool
-  data cannot reach the file (R36, R37).
+  service passes only identifiers, status, duration, token counts, and the
+  upstream error message allowed by R48. It never reads a message body for the
+  record, so bodies, system prompts, and tool data cannot reach the file
+  (R36, R37, R48).
+- **Upstream error message.** Only the upstream body's string `error.message`
+  reaches the record, in a field separate from the error category; the service
+  caps it at 500 characters after `redact`, and a missing or non-string
+  message is null. The rest of the upstream body is never read for the
+  record (R37, R48).
 - **Redaction order.** Header forms (`Authorization:` and `x-api-key:`) are
   replaced first, then `Bearer` values, then credential-shaped literals
   (`sk-`, `sk-ant-`, `AKIA`, `ghp_`, Slack, Google). Every string field is
