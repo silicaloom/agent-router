@@ -264,7 +264,9 @@ async def _openai_stream_events(
 
 
 def start_mock_openai_upstream(
-    response_body: dict[str, Any] | None = None,
+    response_body: dict[str, Any]
+    | Callable[[dict[str, Any]], dict[str, Any]]
+    | None = None,
     *,
     status: int = 200,
     delay: float = 0.0,
@@ -292,6 +294,8 @@ def start_mock_openai_upstream(
                 _openai_stream_events(recorder, stream_delay, include_usage),
                 media_type="text/event-stream",
             )
+        if callable(response_body):
+            return JSONResponse(response_body(body))
         return JSONResponse(response_body or OPENAI_MESSAGE)
 
     app = Starlette(

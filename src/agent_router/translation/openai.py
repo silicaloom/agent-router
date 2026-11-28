@@ -1,23 +1,26 @@
 """Translate Anthropic Messages to OpenAI Chat Completions and back.
 
-Text is translated for both the buffered and the streaming path; tool calls
-arrive in a later slice. The module is pure; the upstream adapter owns the
-HTTP call.
+Text and tool calls are translated for the buffered path; the streaming path
+translates text deltas only until the tool slices add streaming tool calls.
+The module is pure; the upstream adapter owns the HTTP call.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 from collections.abc import AsyncIterator
 from typing import Any
 
 from ..adapters import CanonicalRequest, SseEvent, Usage
-from ..errors import RequestValidationError
+from ..errors import RequestValidationError, UpstreamError
 
 logger = logging.getLogger(__name__)
 
 _UNSUPPORTED_BLOCKS = ("image", "document", "audio")
+
+_TOOL_CHOICES = {"auto": "auto", "any": "required", "none": "none"}
 
 _STOP_REASONS = {
     "stop": "end_turn",
@@ -60,6 +63,11 @@ def to_openai_request(request: CanonicalRequest) -> dict[str, Any]:
     stop = body.get("stop_sequences")
     if isinstance(stop, list) and stop:
         payload["stop"] = stop
+
+    tools = _tools(body.get("tools"))
+    if tools:
+        payload["tools"] = tools
+    _add_tool_choice(body.get("tool_choice"), payload)
     return payload
 
 
@@ -68,11 +76,10 @@ def to_anthropic_response(
 ) -> dict[str, Any]:
     """Build the Anthropic Message body from a non-streaming completion."""
     first = _first_choice(response)
-    text = _message_text(first)
     stop_reason = _stop_reason(first.get("finish_reason"))
 
     identity = response.get("id")
-    content = [{"type": "text", "text": text}] if text else []
+    content = _content_blocks(first.get("message"))
     return {
         "id": identity if isinstance(identity, str) and identity else "msg_translated",
         "type": "message",
@@ -243,15 +250,88 @@ def _messages(messages: Any) -> list[dict[str, Any]]:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
-        if role not in ("user", "assistant"):
-            continue
-        text = _message_content(message.get("content"))
-        if text:
-            translated.append({"role": role, "content": text})
+        if role == "assistant":
+            _add_assistant_message(translated, message.get("content"))
+        elif role == "user":
+            _add_user_messages(translated, message.get("content"))
     return translated
 
 
-def _message_content(content: Any) -> str:
+def _add_assistant_message(translated: list[dict[str, Any]], content: Any) -> None:
+    if isinstance(content, str):
+        if content:
+            translated.append({"role": "assistant", "content": content})
+        return
+    if not isinstance(content, list):
+        return
+    texts: list[str] = []
+    tool_calls: list[dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        _reject_unsupported(block)
+        block_type = block.get("type")
+        if block_type == "text" and isinstance(block.get("text"), str):
+            texts.append(block["text"])
+        elif block_type == "tool_use":
+            tool_calls.append(_tool_call(block))
+    if not texts and not tool_calls:
+        return
+    message: dict[str, Any] = {
+        "role": "assistant",
+        "content": "\n\n".join(texts) if texts else None,
+    }
+    if tool_calls:
+        message["tool_calls"] = tool_calls
+    translated.append(message)
+
+
+def _add_user_messages(translated: list[dict[str, Any]], content: Any) -> None:
+    if isinstance(content, str):
+        if content:
+            translated.append({"role": "user", "content": content})
+        return
+    if not isinstance(content, list):
+        return
+    texts: list[str] = []
+    results: list[dict[str, Any]] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        _reject_unsupported(block)
+        block_type = block.get("type")
+        if block_type == "text" and isinstance(block.get("text"), str):
+            texts.append(block["text"])
+        elif block_type == "tool_result":
+            results.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": block.get("tool_use_id"),
+                    "content": _tool_result_text(block.get("content")),
+                }
+            )
+    translated.extend(results)
+    if texts:
+        translated.append({"role": "user", "content": "\n\n".join(texts)})
+
+
+def _tool_call(block: dict[str, Any]) -> dict[str, Any]:
+    arguments = block.get("input")
+    return {
+        "id": block.get("id"),
+        "type": "function",
+        "function": {
+            "name": block.get("name"),
+            "arguments": json.dumps(
+                arguments if isinstance(arguments, dict) else {},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ),
+        },
+    }
+
+
+def _tool_result_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -264,15 +344,55 @@ def _text_of_blocks(blocks: list[Any]) -> str:
     for block in blocks:
         if not isinstance(block, dict):
             continue
-        block_type = block.get("type")
-        if block_type in _UNSUPPORTED_BLOCKS:
-            raise RequestValidationError(
-                f"content block type {block_type!r} is not supported"
-                " on the OpenAI-compatible protocol"
-            )
-        if block_type == "text" and isinstance(block.get("text"), str):
+        _reject_unsupported(block)
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
             texts.append(block["text"])
     return "\n\n".join(texts)
+
+
+def _reject_unsupported(block: dict[str, Any]) -> None:
+    block_type = block.get("type")
+    if block_type in _UNSUPPORTED_BLOCKS:
+        raise RequestValidationError(
+            f"content block type {block_type!r} is not supported"
+            " on the OpenAI-compatible protocol"
+        )
+
+
+def _tools(tools: Any) -> list[dict[str, Any]]:
+    if not isinstance(tools, list):
+        return []
+    definitions: list[dict[str, Any]] = []
+    for tool in tools:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
+            continue
+        function: dict[str, Any] = {"name": tool["name"]}
+        if isinstance(tool.get("description"), str):
+            function["description"] = tool["description"]
+        if isinstance(tool.get("input_schema"), dict):
+            function["parameters"] = tool["input_schema"]
+        definitions.append({"type": "function", "function": function})
+    return definitions
+
+
+def _add_tool_choice(choice: Any, payload: dict[str, Any]) -> None:
+    if isinstance(choice, str):
+        mapped = _TOOL_CHOICES.get(choice)
+        if mapped is not None:
+            payload["tool_choice"] = mapped
+        return
+    if not isinstance(choice, dict):
+        return
+    kind = choice.get("type")
+    if isinstance(kind, str) and kind in _TOOL_CHOICES:
+        payload["tool_choice"] = _TOOL_CHOICES[kind]
+    elif kind == "tool" and isinstance(choice.get("name"), str):
+        payload["tool_choice"] = {
+            "type": "function",
+            "function": {"name": choice["name"]},
+        }
+    if choice.get("disable_parallel_tool_use") is True:
+        payload["parallel_tool_calls"] = False
 
 
 def _request_characters(body: dict[str, Any]) -> int:
@@ -324,6 +444,58 @@ def _message_text(choice: dict[str, Any]) -> str:
         return ""
     content = message.get("content")
     return content if isinstance(content, str) else ""
+
+
+def _content_blocks(message: Any) -> list[dict[str, Any]]:
+    """Map an OpenAI assistant message to Anthropic content blocks."""
+    if not isinstance(message, dict):
+        return []
+    blocks: list[dict[str, Any]] = []
+    text = message.get("content")
+    if isinstance(text, str) and text:
+        blocks.append({"type": "text", "text": text})
+    calls = message.get("tool_calls")
+    if isinstance(calls, list):
+        for call in calls:
+            block = _tool_use_block(call)
+            if block is not None:
+                blocks.append(block)
+    return blocks
+
+
+def _tool_use_block(call: Any) -> dict[str, Any] | None:
+    if not isinstance(call, dict):
+        return None
+    function = call.get("function")
+    if not isinstance(function, dict):
+        return None
+    name = function.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    identity = call.get("id")
+    return {
+        "type": "tool_use",
+        "id": identity if isinstance(identity, str) else "",
+        "name": name,
+        "input": _tool_input(function.get("arguments")),
+    }
+
+
+def _tool_input(arguments: Any) -> dict[str, Any]:
+    """Parse the argument string without ever echoing it in an error (R37)."""
+    if not isinstance(arguments, str) or not arguments.strip():
+        return {}
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        raise UpstreamError(
+            502, "upstream returned a tool call with invalid JSON arguments"
+        ) from None
+    if not isinstance(parsed, dict):
+        raise UpstreamError(
+            502, "upstream returned a tool call whose arguments are not an object"
+        )
+    return parsed
 
 
 def _response_text(response: dict[str, Any]) -> str:

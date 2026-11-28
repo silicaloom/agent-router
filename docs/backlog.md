@@ -156,7 +156,7 @@ Notes:
 
 ## S05: Tool calls on the OpenAI-compatible path (non-streaming)
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - Anthropic `tools` become OpenAI function definitions, and `tool_choice`
