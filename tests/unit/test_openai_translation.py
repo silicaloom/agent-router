@@ -39,7 +39,7 @@ REQUEST = {
 OPENAI_RESPONSE = {
     "id": "chatcmpl-1",
     "object": "chat.completion",
-    "model": "upstream-model",
+    "model": "provider-reported-model",
     "choices": [
         {
             "index": 0,
@@ -147,7 +147,7 @@ def test_finish_reasons_become_stop_reasons(
     }
     usage = response_usage(response, canonical())
 
-    message = to_anthropic_response(response, model="upstream-model", usage=usage)
+    message = to_anthropic_response(response, model="route-model", usage=usage)
 
     assert message["stop_reason"] == stop_reason
 
@@ -155,15 +155,13 @@ def test_finish_reasons_become_stop_reasons(
 def test_a_chat_completion_becomes_an_anthropic_message() -> None:
     usage = response_usage(OPENAI_RESPONSE, canonical())
 
-    message = to_anthropic_response(
-        OPENAI_RESPONSE, model="upstream-model", usage=usage
-    )
+    message = to_anthropic_response(OPENAI_RESPONSE, model="route-model", usage=usage)
 
     assert message == {
         "id": "chatcmpl-1",
         "type": "message",
         "role": "assistant",
-        "model": "upstream-model",
+        "model": "route-model",
         "content": [{"type": "text", "text": "hello from openai"}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
@@ -190,11 +188,24 @@ def test_missing_usage_is_estimated_from_characters() -> None:
     assert usage.output_tokens == math.ceil(len("hello from openai") / 4)
     assert usage.estimated is True
 
-    message = to_anthropic_response(response, model="upstream-model", usage=usage)
+    message = to_anthropic_response(response, model="route-model", usage=usage)
     assert message["usage"] == {
         "input_tokens": usage.input_tokens,
         "output_tokens": usage.output_tokens,
     }
+
+
+def test_partial_usage_estimates_only_the_missing_side() -> None:
+    response = {
+        **OPENAI_RESPONSE,
+        "usage": {"prompt_tokens": 9},
+    }
+
+    usage = response_usage(response, canonical())
+
+    assert usage.input_tokens == 9
+    assert usage.output_tokens == math.ceil(len("hello from openai") / 4)
+    assert usage.estimated is True
 
 
 def test_input_tokens_are_estimated_from_request_text() -> None:
@@ -213,6 +224,30 @@ def test_input_tokens_are_estimated_from_request_text() -> None:
     assert estimate_input_tokens(request) == math.ceil(11 / 4)
 
 
+def test_estimates_count_characters_not_join_separators() -> None:
+    request = canonical(
+        {
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 8,
+            "system": [
+                {"type": "text", "text": "ab"},
+                {"type": "text", "text": "cd"},
+            ],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "ef"},
+                        {"type": "text", "text": "gh"},
+                    ],
+                }
+            ],
+        }
+    )
+
+    assert estimate_input_tokens(request) == 2
+
+
 def test_missing_choices_are_empty_content() -> None:
     response = {
         "id": "chatcmpl-3",
@@ -220,7 +255,7 @@ def test_missing_choices_are_empty_content() -> None:
     }
     usage = response_usage(response, canonical())
 
-    message = to_anthropic_response(response, model="upstream-model", usage=usage)
+    message = to_anthropic_response(response, model="route-model", usage=usage)
 
     assert message["content"] == []
     assert message["stop_reason"] == "end_turn"

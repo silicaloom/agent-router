@@ -30,8 +30,8 @@ def to_openai_request(request: CanonicalRequest) -> dict[str, Any]:
     """Build the Chat Completions body for a canonical request.
 
     ``cache_control``, ``thinking``, ``metadata``, and the protocol headers
-    never reach this body: the translation reads only the normalized text
-    fields, so those Anthropic-only inputs cannot fail the request (R34).
+    never reach this body: the translation reads only the text fields it
+    needs, so those Anthropic-only inputs cannot fail the request (R34).
     """
     body = request.original
     messages: list[dict[str, Any]] = []

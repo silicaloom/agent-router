@@ -37,7 +37,7 @@ COUNT_TOKENS = {"input_tokens": 42}
 OPENAI_MESSAGE = {
     "id": "chatcmpl-mock",
     "object": "chat.completion",
-    "model": "upstream-model",
+    "model": "provider-reported-model",
     "choices": [
         {
             "index": 0,

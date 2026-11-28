@@ -6,8 +6,9 @@ This file is not gated.
 - **Canonical request shape.** `CanonicalRequest` carries the original ingress
   JSON, the client model name, the streaming flag, an optional upstream model,
   and the protocol headers the ingress selected. The original body is kept
-  because the Anthropic-compatible path forwards it unchanged; normalized
-  fields are what the service and future translators read. `upstream_model`
+  because both paths need its content; the added fields are routing metadata,
+  not a second copy, so the service reads them and translators read the body.
+  `upstream_model`
   starts as `None` and is set after routing with `with_upstream_model`, since
   a route is the only place that names the provider's model (R22, R24,
   ADR 0002). The ingress adapter selects only protocol headers

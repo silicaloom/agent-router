@@ -3,9 +3,11 @@
 Decisions inside `agent_router.translation.openai`, within the approved
 architecture. This file is not gated.
 
-- **Two views of a request.** The canonical request keeps the original
-  Anthropic JSON for the pass-through path and a normalized view for
-  translation. The translation module reads only the normalized view.
+- **One body, routing fields.** The canonical request keeps the original
+  Anthropic JSON for both paths; its added fields are routing metadata, not a
+  second copy of the content. The translation module therefore reads the
+  messages and scalar fields from the original body and builds its own OpenAI
+  shape, so the two views cannot drift.
 - **System prompt.** A string becomes one OpenAI system message. An array of
   text blocks is joined with `"\n\n"` into one system message; non-text blocks
   in `system` are unsupported and produce the same 400 as other unsupported
