@@ -16,14 +16,18 @@ This file is not gated.
   upstream, and stream or render the result. The same handler serves
   `/v1/messages` and `/v1/messages/count_tokens`; the operation only selects
   the upstream call and the ingress encoder. The logger records the final
-  status, route, upstream model, streaming flag, duration, tokens, and error
-  category on every path, including errors, without reading message bodies for
-  the record (R36). The upstream timeout comes from
+  status, route, upstream model, streaming flag, duration, tokens, error
+  category, and the upstream error message when present on every path,
+  including errors, without reading message bodies for the record (R36,
+  R48). The upstream timeout comes from
   `server.timeout_seconds` (120 by default), not a constant.
 - **Errors.** All failures, including adapter and upstream failures, render as
   `{"type":"error","error":{"type":..., "message":...}}` with the mapped status.
-  The message is passed through `logging.redact`; upstream bodies are redacted
-  before being returned (R27, R37).
+  For an upstream non-2xx, the message names the provider and status and
+  appends the body's string `error.message` when present, capped at 500
+  characters after redaction. The whole message passes through
+  `logging.redact`, and no other part of the upstream body is returned (R27,
+  R37, R48).
 - **Streaming and cancellation.** Responses use Starlette `StreamingResponse`,
   which yields each encoded event as the upstream produces it. The upstream
   `httpx` stream is closed when the client disconnects or the generator is

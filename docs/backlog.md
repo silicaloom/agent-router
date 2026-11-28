@@ -245,3 +245,26 @@ Acceptance criteria:
 Notes:
 - The base URL's own path is the version authority; the adapter no longer
   assumes every OpenAI-compatible provider exposes `/v1`.
+
+## S09: Upstream error messages in the response and the log
+
+Status: Todo
+
+Acceptance criteria:
+- An upstream 401, 403, 404, 429, or 5xx whose body has a string
+  `error.message` returns the mapped status and type, and the message names
+  the provider and status and includes that upstream message. (R27)
+- The request's JSONL record still carries the mapped error category and, in a
+  separate field, the same upstream message; both the Anthropic-compatible and
+  the OpenAI-compatible paths record it. (R36, R48)
+- A credential-shaped value in the upstream message appears as `[REDACTED]` in
+  both the response and the log, and no other part of the upstream body
+  appears in either. (R37, R38)
+- An upstream error body that is not JSON, or has no string `error.message`,
+  keeps the generic provider-and-status message and leaves the log field
+  null. (R48)
+- A message longer than 500 characters is truncated to 500 after redaction in
+  both the response and the log. (R48)
+- e2e covers these cases through both upstream protocols with the mock
+  upstreams, and `make check` and `make e2e` pass locally and in CI. (R43,
+  R44)
