@@ -1,6 +1,6 @@
 # agent-router Requirements
 
-Status: Draft
+Status: Approved
 
 ## Goal
 
