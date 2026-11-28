@@ -39,7 +39,7 @@ class OpenAIUpstream:
         self, request: CanonicalRequest, provider: Provider, timeout: float
     ) -> UpstreamResult | UpstreamStream:
         """POST the translated body to the provider's Chat Completions URL."""
-        url = provider.openai_chat_completions_url()
+        url = _chat_completions_url(provider)
         payload = to_openai_request(request)
         headers = _headers(provider)
         if request.stream:
@@ -200,6 +200,14 @@ def _decode_chunk(raw: str, provider: Provider, url: str) -> dict[str, Any]:
             502, f"provider {provider.name} sent an invalid event at {url}"
         ) from None
     return decoded
+
+
+def _chat_completions_url(provider: Provider) -> str:
+    """Build the Chat Completions URL without duplicating a ``/v1`` in the base."""
+    base = provider.base_url("openai")
+    if base.endswith("/v1"):
+        return f"{base}/chat/completions"
+    return f"{base}/v1/chat/completions"
 
 
 def _headers(provider: Provider) -> dict[str, str]:

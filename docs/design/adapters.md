@@ -33,15 +33,28 @@ This file is not gated.
 - **Ingress encoding.** `encode_count_tokens` and `encode_stream` are the
   ingress counterparts of `encode_message`; each returns the client's wire
   shape, keeping protocol shapes out of the service.
+- **Interfaces.** `IngressAdapter` is `parse`, `encode_message`,
+  `encode_count_tokens`, and `encode_stream`; `UpstreamAdapter` is `send` and
+  `count_tokens`. Both are `Protocol` classes whose docstrings state the
+  contract, so an adapter module implements those names without importing the
+  service, auth, routing, logging, or the CLI (R39, R41).
 - **Registry lifetime.** The registry is process-local and in memory. Built-in
   adapters are registered by `service.create_app`, so a test or a future
   protocol can register an adapter without importing the concrete modules.
-  Registration of the same name replaces the previous adapter, which lets a
-  test substitute a fake upstream after app creation.
+  Registration of the same name replaces the previous adapter without moving
+  it in the preference order, which lets a test substitute a fake adapter.
 - **Protocol preference.** `select_upstream` returns a protocol name, not an
   adapter: the service needs the name for the request log, and the registry
-  lookup stays in one place. A provider with `anthropic_base_url` always
-  selects `anthropic`, even when `openai_base_url` is also present (R23).
+  lookup stays in one place. The order is registration order; built-ins
+  register `anthropic` before `openai`, so a provider declaring both always
+  selects `anthropic` (R23). A protocol registered later is selected only when
+  the provider declares no earlier protocol, which is how a test-only or
+  future adapter is used without touching the pipeline.
+- **Startup validation.** `validate_protocols(config)` checks every protocol a
+  provider declares against the registry and raises `ConfigError` with the
+  `providers.<name>.<protocol>_base_url` field path for an unknown name. The
+  service calls it after registering built-ins, so a typo or an adapter that
+  was never registered fails startup rather than the first request (R42).
 - **Pass-through responses.** The Anthropic ingress `encode_message` returns
   the decoded body unchanged. That keeps the upstream response body unrewritten
   as R24 requires; an ingress for a different client protocol will build its

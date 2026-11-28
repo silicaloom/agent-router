@@ -3,12 +3,12 @@
 Decisions inside `agent_router.upstream.openai`, within the approved
 architecture. This file is not gated.
 
-- **URL and auth.** The endpoint comes from the provider's
-  `openai_chat_completions_url`, so the `/v1` and trailing-slash normalization
-  stays in the config module and this adapter never builds a path (R25). The
-  only headers are `content-type` and the provider's
-  `Authorization: Bearer <api_key>`; the client's token, cookies,
-  `anthropic-beta`, and unrelated headers are never forwarded (R26).
+- **URL and auth.** Config stores the provider's `openai_base_url` without a
+  trailing slash; this adapter builds `/v1/chat/completions`, adding `/v1`
+  only when the base does not already end with it (R25). The only headers are
+  `content-type` and the provider's `Authorization: Bearer <api_key>`; the
+  client's token, cookies, `anthropic-beta`, and unrelated headers are never
+  forwarded (R26).
 - **Translated body.** The adapter translates the request with
   `translation.openai` and translates a successful response back into an
   Anthropic Message before returning `UpstreamResult`. The service and ingress

@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
-from .config import Provider
+from .config import Config, ConfigError, Provider
 
 
 class UnknownProtocol(Exception):
@@ -111,6 +111,9 @@ class UpstreamAdapter(Protocol):
 
 _INGRESS: dict[str, IngressAdapter] = {}
 _UPSTREAM: dict[str, UpstreamAdapter] = {}
+# Registration order is the preference order: the first protocol a provider
+# declares here is selected when it exposes several.
+_UPSTREAM_PREFERENCE: list[str] = []
 
 
 def register_ingress(name: str, adapter: IngressAdapter) -> None:
@@ -119,8 +122,13 @@ def register_ingress(name: str, adapter: IngressAdapter) -> None:
 
 
 def register_upstream(name: str, adapter: UpstreamAdapter) -> None:
-    """Register an upstream adapter under a protocol name."""
+    """Register an upstream adapter and append its name to the preference order.
+
+    Re-registering a name replaces the adapter without changing its priority.
+    """
     _UPSTREAM[name] = adapter
+    if name not in _UPSTREAM_PREFERENCE:
+        _UPSTREAM_PREFERENCE.append(name)
 
 
 def get_ingress(name: str) -> IngressAdapter:
@@ -140,13 +148,30 @@ def get_upstream(name: str) -> UpstreamAdapter:
 
 
 def select_upstream(provider: Provider) -> str:
-    """Return the preferred upstream protocol for ``provider``.
+    """Return the preferred declared upstream protocol for ``provider``.
 
-    An Anthropic-compatible endpoint is preferred when a provider exposes
-    both, because it needs no translation.
+    Built-in registration order puts the Anthropic-compatible protocol before
+    the OpenAI-compatible one, so a provider that exposes both always takes the
+    path that needs no translation. A protocol registered later is selected
+    only when the provider declares no earlier one.
     """
-    if provider.anthropic_base_url is not None:
-        return "anthropic"
-    if provider.openai_base_url is not None:
-        return "openai"
+    for name in _UPSTREAM_PREFERENCE:
+        if name in provider.base_urls:
+            return name
     raise ValueError(f"provider {provider.name} declares no upstream protocol")
+
+
+def validate_protocols(config: Config) -> None:
+    """Reject a provider protocol that has no registered upstream adapter.
+
+    The error names the ``<protocol>_base_url`` field, so a typo in a protocol
+    name fails startup like any other configuration error.
+    """
+    for provider in config.providers.values():
+        for protocol in provider.base_urls:
+            if protocol not in _UPSTREAM:
+                raise ConfigError(
+                    f"{config.path}:providers.{provider.name}."
+                    f"{protocol}_base_url: unknown protocol {protocol!r};"
+                    " no upstream adapter is registered"
+                )

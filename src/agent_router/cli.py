@@ -129,7 +129,13 @@ def serve(args: argparse.Namespace) -> int:
         )
         return 1
 
-    app = create_app(config, token, logger)
+    try:
+        app = create_app(config, token, logger)
+    except ConfigError as error:
+        logger.close()
+        print(f"error: {redact(str(error))}", file=sys.stderr)
+        return 1
+
     listener = listener_url(config)
     print(f"agent-router {__version__} listening on {listener}", flush=True)
     print(f"ANTHROPIC_BASE_URL={listener}", flush=True)

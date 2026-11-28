@@ -51,13 +51,47 @@ def test_load_valid_config_expands_environment(
     assert loaded.host == "127.0.0.1"
     assert loaded.port == 8787
     assert loaded.providers["first"].api_key == "resolved-key"
-    assert (
-        loaded.providers["first"].anthropic_base_url == "https://first.example.com/v1"
-    )
+    assert loaded.providers["first"].base_urls == {
+        "anthropic": "https://first.example.com/v1"
+    }
     assert loaded.routes["claude-sonnet-4-5"].provider == "first"
     assert loaded.routes["claude-sonnet-4-5"].model == "upstream-model"
     assert loaded.logging.level == "info"
     assert loaded.logging.path == Path.home() / ".agent-router/logs/agent-router.log"
+
+
+def test_a_provider_declares_each_protocol_by_its_base_url(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace(
+            '    anthropic_base_url = "https://first.example.com/v1/"',
+            '    anthropic_base_url = "https://first.example.com/v1/"\n'
+            '    openai_base_url = "https://first.example.com/openai/"',
+        ),
+    )
+
+    loaded = config.load(path)
+
+    assert loaded.providers["first"].base_urls == {
+        "anthropic": "https://first.example.com/v1",
+        "openai": "https://first.example.com/openai",
+    }
+
+
+def test_an_unregistered_protocol_field_still_parses(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace(
+            "anthropic_base_url",
+            "custom_base_url",
+        ),
+    )
+
+    loaded = config.load(path)
+
+    assert loaded.providers["first"].base_urls == {
+        "custom": "https://first.example.com/v1"
+    }
 
 
 def test_literal_api_key_is_kept(tmp_path: Path) -> None:
@@ -339,59 +373,3 @@ def test_invalid_limits_are_rejected(
         config.load(path)
 
     assert field in str(error.value)
-
-
-def test_openai_chat_completions_url_appends_version_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("FIRST_KEY", "resolved-key")
-    openai = BASE.replace(
-        'anthropic_base_url = "https://first.example.com/v1/"',
-        'openai_base_url = "https://first.example.com/v1/"',
-    )
-    for base in ("https://first.example.com/v1/", "https://first.example.com/v1"):
-        loaded = config.load(
-            write_config(
-                tmp_path, openai.replace('"https://first.example.com/v1/"', f'"{base}"')
-            )
-        )
-        assert loaded.providers["first"].openai_chat_completions_url() == (
-            "https://first.example.com/v1/chat/completions"
-        )
-
-    loaded = config.load(
-        write_config(
-            tmp_path,
-            openai.replace(
-                '"https://first.example.com/v1/"',
-                '"https://first.example.com/"',
-            ),
-        )
-    )
-    assert loaded.providers["first"].openai_chat_completions_url() == (
-        "https://first.example.com/v1/chat/completions"
-    )
-
-
-def test_anthropic_messages_url_appends_version_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("FIRST_KEY", "resolved-key")
-    for base in ("https://first.example.com/v1/", "https://first.example.com/v1"):
-        path = write_config(
-            tmp_path,
-            BASE.replace('"https://first.example.com/v1/"', f'"{base}"'),
-        )
-        loaded = config.load(path)
-        assert loaded.providers["first"].anthropic_messages_url() == (
-            "https://first.example.com/v1/messages"
-        )
-
-    path = write_config(
-        tmp_path,
-        BASE.replace('"https://first.example.com/v1/"', '"https://first.example.com/"'),
-    )
-    loaded = config.load(path)
-    assert loaded.providers["first"].anthropic_messages_url() == (
-        "https://first.example.com/v1/messages"
-    )

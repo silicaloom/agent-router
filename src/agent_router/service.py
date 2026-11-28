@@ -74,6 +74,7 @@ class AuthMiddleware:
 def create_app(config: Config, token: str, logger: RequestLog) -> App:
     """Build the ASGI application for one validated configuration."""
     _register_builtins()
+    adapters.validate_protocols(config)
 
     async def health(request: Request) -> Response:
         started = time.perf_counter()

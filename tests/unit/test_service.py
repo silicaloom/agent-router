@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -69,6 +69,59 @@ class FakeUpstream:
         return self.count_result
 
 
+class DummyUpstream:
+    """A test-only adapter registered under a protocol name the service looks up."""
+
+    def __init__(self) -> None:
+        self.calls: list[CanonicalRequest] = []
+
+    async def send(
+        self,
+        request: CanonicalRequest,
+        provider: config.Provider,
+        timeout: float,
+    ) -> UpstreamResult:
+        self.calls.append(request)
+        return UpstreamResult(
+            status=200,
+            body=MESSAGE,
+            usage=Usage(input_tokens=3, output_tokens=2),
+        )
+
+    async def count_tokens(
+        self,
+        request: CanonicalRequest,
+        provider: config.Provider,
+        timeout: float,
+    ) -> UpstreamResult:
+        return UpstreamResult(
+            status=200, body={"input_tokens": 5}, usage=Usage(input_tokens=5)
+        )
+
+
+class DummyIngress:
+    """A test-only ingress adapter that replaces one registered by name."""
+
+    def __init__(self) -> None:
+        self.parsed: list[CanonicalRequest] = []
+
+    def parse(
+        self, body: dict[str, Any], headers: Mapping[str, str]
+    ) -> CanonicalRequest:
+        canonical = CanonicalRequest(original=body, model=body["model"])
+        self.parsed.append(canonical)
+        return canonical
+
+    def encode_message(self, message: dict[str, Any]) -> dict[str, Any]:
+        return {"encoded_by": "dummy"}
+
+    def encode_count_tokens(self, body: dict[str, Any]) -> dict[str, Any]:
+        return body
+
+    def encode_stream(self, event: SseEvent) -> bytes:
+        return b""
+
+
 @dataclass
 class Harness:
     app: service.App
@@ -84,11 +137,12 @@ def make_config(
     *,
     timeout_seconds: float = 120.0,
     max_body_bytes: int = 32 * 1024 * 1024,
+    protocols: dict[str, str] | None = None,
 ) -> config.Config:
     provider = config.Provider(
         name="first",
         api_key="provider-key",
-        anthropic_base_url="https://upstream.example.com",
+        base_urls=protocols or {"anthropic": "https://upstream.example.com"},
     )
     return config.Config(
         path=tmp_path / "config.toml",
@@ -549,6 +603,57 @@ async def test_upstream_status_maps_to_the_same_status_and_type(
     [record] = log_records(harness)
     assert record["status"] == status
     assert record["error"] == error_type
+
+
+async def test_an_upstream_adapter_registered_by_name_is_used(
+    tmp_path: Path,
+) -> None:
+    dummy = DummyUpstream()
+    adapters.register_upstream("dummy", dummy)  # type: ignore[arg-type]
+    loaded = make_config(tmp_path, protocols={"dummy": "https://dummy.example.com"})
+    token = auth.generate_token()
+    logger = RequestLog(loaded.logging.path)
+    app = service.create_app(loaded, token, logger)
+
+    response = await call(
+        app,
+        "POST",
+        "/v1/messages",
+        token=token,
+        json_body=REQUEST_BODY,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == MESSAGE
+    assert len(dummy.calls) == 1
+    records = [
+        json.loads(line) for line in loaded.logging.path.read_text().splitlines()
+    ]
+    [record] = records
+    assert record["protocol"] == "dummy"
+    assert record["provider"] == "first"
+    assert record["status"] == 200
+
+
+async def test_an_ingress_adapter_can_be_replaced_by_name(tmp_path: Path) -> None:
+    harness = make_app(tmp_path)
+    dummy = DummyIngress()
+    adapters.register_ingress("anthropic", dummy)  # type: ignore[arg-type]
+
+    response = await call(
+        harness.app,
+        "POST",
+        "/v1/messages",
+        token=harness.token,
+        json_body=REQUEST_BODY,
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"encoded_by": "dummy"}
+    assert len(dummy.parsed) == 1
+    [record] = log_records(harness)
+    assert record["status"] == 200
+    assert record["protocol"] == "anthropic"
 
 
 async def test_a_non_streaming_response_logs_usage(tmp_path: Path) -> None:

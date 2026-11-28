@@ -14,9 +14,14 @@ file is not gated.
   checks the token file's mode. Each rejects any group or other
   read/write/execute bit and prints the exact `chmod 600 <path>` command; neither
   changes a mode automatically (R7).
-- **Unknown fields.** Unknown keys at any level are validation errors with the
-  field path. This catches typos and makes schema extensions deliberate; future
-  protocol fields are added to the schema, not silently accepted (R42).
+- **Protocol declaration.** A provider names each protocol it exposes with a
+  `<protocol>_base_url` field; the prefix is the protocol name and the value is
+  the absolute `http` or `https` base URL. Any other key is an unknown-field
+  error with its path. The pattern is the schema extension point: a new
+  protocol becomes configurable by registering an upstream adapter under its
+  name, with no schema change, and an unregistered name fails startup through
+  `adapters.validate_protocols` with the `providers.<name>.<protocol>_base_url`
+  path (R41, R42).
 - **Limits.** `server.timeout_seconds` (default 120) is the per-request
   upstream timeout that produces 504, and `server.max_body_bytes` (default
   32 MiB) is the request-body limit that produces 413. Both are validated at
@@ -32,14 +37,16 @@ file is not gated.
   Anthropic-compatible hosts such as llama.cpp serving a DeepSeek model—expect
   their own model name, not the Claude Code model that selected the route (R5,
   R22).
-- **Provider requirements.** `api_key` is required. At least one of
-  `anthropic_base_url` and `openai_base_url` is required, and each present URL
-  must be an absolute `http` or `https` URL with a host. Local providers on
-  loopback are allowed; URLs with userinfo or query strings are rejected (R5).
-- **Base URL normalization.** Store URLs without a trailing slash. For the
-  Anthropic-compatible protocol, append `/v1/messages` unless the stored path
-  already ends with `/v1`, in which case append `/messages`. For the
-  OpenAI-compatible protocol, append `/v1/chat/completions` unless the path
-  already ends with `/v1`, in which case append `/chat/completions` (R24, R25).
+- **Provider requirements.** `api_key` is required. At least one
+  `<protocol>_base_url` field is required, and each URL must be an absolute
+  `http` or `https` URL with a host. Local providers on loopback are allowed;
+  URLs with userinfo or query strings are rejected (R5).
+- **Base URL normalization.** Store each protocol URL without a trailing
+  slash. The config module stops there: the version and endpoint path belong to
+  the protocol's upstream adapter, so a new protocol adds no path rules here
+  (R24, R25).
 - **Startup validation.** Resolve every route's provider at startup, so an
   unknown provider is a startup failure rather than a runtime 400 (R22).
+  `service.create_app` registers the built-in adapters and then calls
+  `adapters.validate_protocols`, so every configured protocol name has an
+  adapter before the server binds.
