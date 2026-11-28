@@ -30,8 +30,8 @@ The canonical request keeps the original Anthropic JSON plus the routing fields
 the service needs: the client model name, the streaming flag, the selected
 protocol headers, and the routed upstream model. The Anthropic-compatible path
 forwards the original JSON unchanged; the OpenAI-compatible path translates its
-messages and scalar fields. This keeps pass-through fidelity and translation in
-one internal model.
+messages, tools, and scalar fields. This keeps pass-through fidelity and
+translation in one internal model.
 
 ## Stack
 

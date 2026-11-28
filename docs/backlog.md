@@ -156,7 +156,7 @@ Notes:
 
 ## S05: Tool calls on the OpenAI-compatible path (non-streaming)
 
-Status: Todo
+Status: Done
 
 Acceptance criteria:
 - Anthropic `tools` become OpenAI function definitions, and `tool_choice`
@@ -174,6 +174,11 @@ Acceptance criteria:
   translation directions and e2e runs the full tool round trip. (R36, R37,
   R38, R44, R45)
 - `make check` and `make e2e` pass locally and in CI. (R43)
+
+Notes:
+- S06: the non-streaming path now parses `tool_calls` arguments and maps
+  malformed JSON to a 502 `api_error`; reuse that rule for streamed fragments,
+  emitting an `error` event instead, and add `delta.tool_calls` accumulation.
 
 ## S06: Streaming tool calls and a full Claude Code session
 

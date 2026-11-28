@@ -30,16 +30,21 @@ architecture. This file is not gated.
   unchanged, with `description` copied. `tool_choice` maps `auto` to `auto`,
   `any` to `required`, `{type: tool, name}` to a specific function, and `none`
   to `none`. `disable_parallel_tool_use: true` maps to
-  `parallel_tool_calls: false`.
+  `parallel_tool_calls: false`. An unrecognized choice is dropped rather than
+  rejected, so a harmless field never fails the request (R16, R34). `tools`
+  is omitted from the body when the request has none.
 - **Scalar fields.** `stop_sequences` becomes `stop`, `max_tokens` is passed as
   `max_tokens`, and `temperature`/`top_p` pass through. `n` is always 1.
   Streaming sets `stream_options.include_usage: true`. `metadata`,
   `cache_control`, `thinking`, and `anthropic-beta` are dropped (R33, R34).
 - **Responses.** OpenAI `message.content` text becomes one Anthropic `text`
   block when non-empty; `tool_calls` each become a `tool_use` block whose
-  `input` is the parsed argument JSON. A malformed argument object is a
-  translation error: a non-streaming request returns 502 `api_error`, and a
-  stream emits an Anthropic `error` event and stops (R30).
+  `input` is the parsed argument JSON, in the order they arrive. Empty or
+  blank arguments become an empty object, which is what a tool without
+  parameters needs. Malformed or non-object argument JSON is a translation
+  error: the non-streaming request returns 502 `api_error`. S06 applies the
+  same rule to streamed fragments, emitting an Anthropic `error` event
+  instead. The error text never repeats the arguments (R37).
 - **Finish reasons.** Map `stop` to `end_turn`, `length` to `max_tokens`,
   `tool_calls` to `tool_use`, and `content_filter` to `end_turn` with a logged
   warning. A missing finish reason at a clean stream end is `end_turn` (R30,
@@ -68,13 +73,14 @@ architecture. This file is not gated.
 - **Response model.** A translated message reports the route's upstream model,
   matching the pass-through path where the upstream's own response body is
   returned.
-- **Skipped blocks.** Only `text` blocks are translated for now. Non-text
-  blocks such as `tool_use`, `tool_result`, and `thinking` are skipped until
-  the tool slices add them; `image`, `document`, and `audio` are rejected with
-  400 naming the type (R35). `cache_control` inside a text block is never
-  read, so it cannot cause a failure (R34).
-- **Text-stream scope.** `translate_stream` translates the text deltas of a
-  chunked completion; tool-call streaming arrives with the tool slices.
+- **Skipped blocks.** `text`, `tool_use`, and `tool_result` blocks are
+  translated. Other block types such as `thinking` are skipped without
+  failing; `image`, `document`, and `audio` are rejected with 400 naming the
+  type (R35). A media block inside a `tool_result` is rejected the same way.
+  `cache_control` inside a text block is never read, so it cannot cause a
+  failure (R34).
+- **Text-stream scope.** `translate_stream` translates only the text deltas of
+  a chunked completion; tool-call streaming arrives with S06.
 - **Opening the stream.** `message_start` is yielded before the first upstream
   chunk is awaited, so the client sees the stream open as soon as the upstream
   status is known. Its usage is zero because an OpenAI stream reports counts

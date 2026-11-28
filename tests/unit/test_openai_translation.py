@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from agent_router.adapters import CanonicalRequest, Usage
-from agent_router.errors import RequestValidationError
+from agent_router.errors import RequestValidationError, UpstreamError
 from agent_router.translation.openai import (
     estimate_input_tokens,
     response_usage,
@@ -405,3 +405,297 @@ async def test_a_stream_without_usage_estimates_both_sides() -> None:
     assert usage.estimated is True
     assert usage.input_tokens == delta_event.data["usage"]["input_tokens"]
     assert usage.output_tokens == delta_event.data["usage"]["output_tokens"]
+
+
+SCHEMA = {
+    "type": "object",
+    "properties": {"path": {"type": "string"}},
+    "required": ["path"],
+}
+
+READ_TOOL = {
+    "name": "read_file",
+    "description": "Read a file",
+    "input_schema": SCHEMA,
+}
+
+TOOL_REQUEST = {**REQUEST, "tools": [READ_TOOL]}
+
+
+def test_tools_become_openai_function_definitions() -> None:
+    body = to_openai_request(canonical(TOOL_REQUEST))
+
+    assert body["tools"] == [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a file",
+                "parameters": SCHEMA,
+            },
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [
+        ({"type": "auto"}, "auto"),
+        ({"type": "any"}, "required"),
+        ({"type": "none"}, "none"),
+        (
+            {"type": "tool", "name": "read_file"},
+            {"type": "function", "function": {"name": "read_file"}},
+        ),
+    ],
+)
+def test_tool_choice_maps_to_its_openai_form(
+    choice: dict[str, str], expected: Any
+) -> None:
+    body = to_openai_request(canonical({**TOOL_REQUEST, "tool_choice": choice}))
+
+    assert body["tool_choice"] == expected
+
+
+def test_disabled_parallel_tool_use_is_forwarded() -> None:
+    choice = {"type": "auto", "disable_parallel_tool_use": True}
+
+    body = to_openai_request(canonical({**TOOL_REQUEST, "tool_choice": choice}))
+
+    assert body["tool_choice"] == "auto"
+    assert body["parallel_tool_calls"] is False
+
+
+def test_tool_use_blocks_become_assistant_tool_calls() -> None:
+    body = to_openai_request(
+        canonical(
+            {
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": "reading the file"},
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "read_file",
+                                "input": {"path": "notes.txt"},
+                            },
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+
+    assert body["messages"] == [
+        {
+            "role": "assistant",
+            "content": "reading the file",
+            "tool_calls": [
+                {
+                    "id": "toolu_1",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": '{"path":"notes.txt"}',
+                    },
+                }
+            ],
+        }
+    ]
+
+
+def test_a_tool_use_only_assistant_message_has_null_content() -> None:
+    body = to_openai_request(
+        canonical(
+            {
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "toolu_1",
+                                "name": "read_file",
+                                "input": {"path": "notes.txt"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+
+    assert body["messages"] == [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "toolu_1",
+                    "type": "function",
+                    "function": {
+                        "name": "read_file",
+                        "arguments": '{"path":"notes.txt"}',
+                    },
+                }
+            ],
+        }
+    ]
+
+
+def test_tool_results_become_tool_messages_before_the_user_text() -> None:
+    body = to_openai_request(
+        canonical(
+            {
+                "model": "claude-sonnet-4-5",
+                "max_tokens": 64,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "tool_use_id": "toolu_1",
+                                "content": [
+                                    {"type": "text", "text": "first line"},
+                                    {"type": "text", "text": "second line"},
+                                ],
+                            },
+                            {"type": "text", "text": "summarize that"},
+                        ],
+                    }
+                ],
+            }
+        )
+    )
+
+    assert body["messages"] == [
+        {
+            "role": "tool",
+            "tool_call_id": "toolu_1",
+            "content": "first line\n\nsecond line",
+        },
+        {"role": "user", "content": "summarize that"},
+    ]
+
+
+def test_tool_calls_become_tool_use_blocks_with_parsed_input() -> None:
+    response = {
+        "id": "chatcmpl-tools",
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "Let me check.",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": '{"path":"a.txt"}',
+                            },
+                        },
+                        {
+                            "id": "call_2",
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": '{"path":"b.txt"}',
+                            },
+                        },
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 6},
+    }
+    usage = response_usage(response, canonical())
+
+    message = to_anthropic_response(response, model="route-model", usage=usage)
+
+    assert message["content"] == [
+        {"type": "text", "text": "Let me check."},
+        {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "read_file",
+            "input": {"path": "a.txt"},
+        },
+        {
+            "type": "tool_use",
+            "id": "call_2",
+            "name": "read_file",
+            "input": {"path": "b.txt"},
+        },
+    ]
+    assert message["stop_reason"] == "tool_use"
+
+
+@pytest.mark.parametrize("arguments", ['{"path": "secret-path",', '["secret-path"]'])
+def test_malformed_tool_arguments_are_a_502_without_the_arguments(
+    arguments: str,
+) -> None:
+    response = {
+        "id": "chatcmpl-tools",
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "read_file",
+                                "arguments": arguments,
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+
+    with pytest.raises(UpstreamError) as error:
+        to_anthropic_response(response, model="route-model", usage=Usage())
+
+    assert error.value.status == 502
+    assert "secret-path" not in error.value.message
+
+
+def test_blank_tool_arguments_become_an_empty_input() -> None:
+    response = {
+        "id": "chatcmpl-tools",
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "noop", "arguments": "  "},
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+
+    message = to_anthropic_response(response, model="route-model", usage=Usage())
+
+    assert message["content"] == [
+        {"type": "tool_use", "id": "call_1", "name": "noop", "input": {}}
+    ]

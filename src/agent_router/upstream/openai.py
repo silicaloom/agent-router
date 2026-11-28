@@ -27,7 +27,7 @@ from ..translation.openai import (
 
 
 class OpenAIUpstream:
-    """The OpenAI-compatible upstream adapter for text.
+    """The OpenAI-compatible upstream adapter for text and tool calls.
 
     The request is translated into a Chat Completions body and the response,
     buffered or streamed, back into the client's protocol, so the service
