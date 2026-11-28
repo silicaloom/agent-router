@@ -24,7 +24,23 @@ uv run agent-router init      # creates ~/.agent-router/ (0700) with config and 
 
 Edit `~/.agent-router/config.toml` to point at your providers and set the
 environment variables it references. Every route names the provider's own
-model; Claude Code's model name is never sent to the provider.
+model; Claude Code's model name is never sent to the provider. An
+OpenAI-compatible-only provider looks like this, with the key read from an
+environment variable:
+
+```toml
+[providers.my-openai]
+api_key = "${MY_OPENAI_API_KEY}"
+openai_base_url = "https://api.provider.example.com/v1"
+
+[routes."claude-sonnet-4-5"]
+provider = "my-openai"
+model = "provider-model-name"
+```
+
+A provider that declares `anthropic_base_url` uses that endpoint without
+translation, even when `openai_base_url` is also present. A provider that
+declares only `openai_base_url` has its requests and responses translated.
 
 ```sh
 uv run agent-router serve

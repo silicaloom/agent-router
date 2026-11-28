@@ -34,6 +34,20 @@ MESSAGE = {
 
 COUNT_TOKENS = {"input_tokens": 42}
 
+OPENAI_MESSAGE = {
+    "id": "chatcmpl-mock",
+    "object": "chat.completion",
+    "model": "upstream-model",
+    "choices": [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "hello from the mock"},
+            "finish_reason": "stop",
+        }
+    ],
+    "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11},
+}
+
 
 class ServerThread:
     """A uvicorn server on an ephemeral loopback port, in a thread."""
@@ -209,6 +223,38 @@ def start_mock_upstream(
     return MockUpstream(server=ServerThread(app).start(), recorder=recorder)
 
 
+def start_mock_openai_upstream(
+    response_body: dict[str, Any] | None = None,
+    *,
+    status: int = 200,
+    delay: float = 0.0,
+) -> MockUpstream:
+    recorder = Recorder()
+
+    async def chat_completions(request: Request) -> Any:
+        body = await request.json()
+        recorder.requests.append(
+            RecordedRequest(
+                path=request.url.path, body=body, headers=dict(request.headers)
+            )
+        )
+        if delay:
+            await asyncio.sleep(delay)
+        if status >= 400:
+            return JSONResponse(
+                {"error": {"message": "upstream-error-body"}},
+                status_code=status,
+            )
+        return JSONResponse(response_body or OPENAI_MESSAGE)
+
+    app = Starlette(
+        routes=[
+            Route("/v1/chat/completions", chat_completions, methods=["POST"]),
+        ]
+    )
+    return MockUpstream(server=ServerThread(app).start(), recorder=recorder)
+
+
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -226,8 +272,9 @@ def write_config(
     path: Path,
     *,
     port: int,
-    anthropic_base_url: str,
     api_key: str,
+    anthropic_base_url: str | None = None,
+    openai_base_url: str | None = None,
     log_path: Path | None = None,
     routes: dict[str, str] | None = None,
     timeout_seconds: float | None = None,
@@ -253,11 +300,14 @@ port = {port}
 provider = "mock"
 model = "{model}"
 """
-    text = f"""{server}
-[providers.mock]
-api_key = "{api_key}"
-anthropic_base_url = "{anthropic_base_url}"
+    provider = f'[providers.mock]\napi_key = "{api_key}"\n'
+    if anthropic_base_url is not None:
+        provider += f'anthropic_base_url = "{anthropic_base_url}"\n'
+    if openai_base_url is not None:
+        provider += f'openai_base_url = "{openai_base_url}"\n'
 
+    text = f"""{server}
+{provider}
 {route_text}
 [logging]
 {logging}
@@ -289,12 +339,13 @@ def router_factory(tmp_path: Path) -> Iterator[Callable[..., RouterHarness]]:
         *,
         upstream: MockUpstream | None = None,
         anthropic_base_url: str | None = None,
+        openai_base_url: str | None = None,
         routes: dict[str, str] | None = None,
         timeout_seconds: float | None = None,
         max_body_bytes: int | None = None,
     ) -> RouterHarness:
         api_key = "provider-" + secrets.token_urlsafe(16)
-        if anthropic_base_url is None:
+        if anthropic_base_url is None and openai_base_url is None:
             if upstream is None:
                 upstream = start_mock_upstream()
             anthropic_base_url = upstream.base_url
@@ -304,6 +355,7 @@ def router_factory(tmp_path: Path) -> Iterator[Callable[..., RouterHarness]]:
             tmp_path / f"config-{index}.toml",
             port=free_port(),
             anthropic_base_url=anthropic_base_url,
+            openai_base_url=openai_base_url,
             api_key=api_key,
             log_path=log_path,
             routes=routes,

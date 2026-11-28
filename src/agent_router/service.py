@@ -23,6 +23,7 @@ from .config import Config
 from .ingress.anthropic import AnthropicIngress
 from .logging import RequestLog
 from .upstream.anthropic import AnthropicUpstream
+from .upstream.openai import OpenAIUpstream
 
 App = Starlette
 
@@ -342,6 +343,7 @@ async def _encode_events(
 def _register_builtins() -> None:
     adapters.register_ingress(INGRESS_PROTOCOL, AnthropicIngress())
     adapters.register_upstream("anthropic", AnthropicUpstream())
+    adapters.register_upstream("openai", OpenAIUpstream())
 
 
 def listener_url(config: Config) -> str:

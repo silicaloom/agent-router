@@ -90,7 +90,7 @@ Notes:
 
 ## S03: Non-streaming OpenAI-compatible text and protocol preference
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - An OpenAI-only provider is selected and the request goes to

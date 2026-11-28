@@ -59,3 +59,18 @@ architecture. This file is not gated.
   `input_tokens`/`output_tokens`. Report usage in `message_delta` for streams.
   When the upstream omits usage, estimate with `ceil(characters / 4)` for each
   side and mark `usage_estimated` in the log (R33).
+- **Estimated characters.** The estimate sums the text characters themselves,
+  without the separators the translation inserts, and estimates each missing
+  side independently: a partial `usage` still fills the other side. The same
+  input estimate answers `count_tokens` on this protocol.
+- **Response model.** A translated message reports the route's upstream model,
+  matching the pass-through path where the upstream's own response body is
+  returned.
+- **Skipped blocks.** Only `text` blocks are translated for now. Non-text
+  blocks such as `tool_use`, `tool_result`, and `thinking` are skipped until
+  the tool slices add them; `image`, `document`, and `audio` are rejected with
+  400 naming the type (R35). `cache_control` inside a text block is never
+  read, so it cannot cause a failure (R34).
+- **Non-streaming scope.** This slice translates one buffered text response.
+  The streaming decisions above arrive with the streaming slice; the upstream
+  adapter rejects a streaming request until then.

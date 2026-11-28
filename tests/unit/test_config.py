@@ -341,6 +341,38 @@ def test_invalid_limits_are_rejected(
     assert field in str(error.value)
 
 
+def test_openai_chat_completions_url_appends_version_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FIRST_KEY", "resolved-key")
+    openai = BASE.replace(
+        'anthropic_base_url = "https://first.example.com/v1/"',
+        'openai_base_url = "https://first.example.com/v1/"',
+    )
+    for base in ("https://first.example.com/v1/", "https://first.example.com/v1"):
+        loaded = config.load(
+            write_config(
+                tmp_path, openai.replace('"https://first.example.com/v1/"', f'"{base}"')
+            )
+        )
+        assert loaded.providers["first"].openai_chat_completions_url() == (
+            "https://first.example.com/v1/chat/completions"
+        )
+
+    loaded = config.load(
+        write_config(
+            tmp_path,
+            openai.replace(
+                '"https://first.example.com/v1/"',
+                '"https://first.example.com/"',
+            ),
+        )
+    )
+    assert loaded.providers["first"].openai_chat_completions_url() == (
+        "https://first.example.com/v1/chat/completions"
+    )
+
+
 def test_anthropic_messages_url_appends_version_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
