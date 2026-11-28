@@ -59,6 +59,16 @@ architecture. This file is not gated.
   closing each on the first fragment of the other index would lose the
   interleaved arguments. Close them all in allocation order before
   `message_delta` (R31, R32).
+- **Late tool fragments.** A tool block closed by a later text block cannot be
+  reopened, so a fragment that arrives for it afterwards would be lost. The
+  translator closes the open blocks and ends the stream with an `error` event
+  instead of sending a tool input that is silently truncated, which keeps the
+  promise that every fragment is forwarded or the stream fails visibly.
+- **Blank arguments.** An Anthropic tool with no parameters still streamed a
+  tool block, so a stream whose whole argument text is blank has no
+  `input_json_delta` and its start event already carries the empty input
+  object. Leading whitespace-only fragments are held until a non-blank
+  fragment arrives, so invalid partial JSON never reaches the client.
 - **Invalid streamed arguments.** The fragments of each tool call are joined
   after its block closes. If the joined text is malformed JSON or not an
   object, the stream ends with an `error` event and no `message_delta` or

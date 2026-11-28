@@ -26,6 +26,8 @@ _NON_OBJECT_TOOL_ARGUMENTS = (
     "upstream returned a tool call whose arguments are not an object"
 )
 
+_LATE_TOOL_FRAGMENT = "upstream sent a tool call fragment after its block closed"
+
 _TOOL_CHOICES = {"auto": "auto", "any": "required", "none": "none"}
 
 _STOP_REASONS = {
@@ -209,6 +211,19 @@ async def translate_stream(
             state = tools.get(tool_index)
             function = fragment.get("function")
             arguments = _get(function, "arguments")
+            if state is not None and state.closed:
+                stop_events: list[SseEvent] = []
+                if text_index is not None:
+                    stop_events.append(_stop_block(text_index))
+                    text_index = None
+                for open_index in open_tools:
+                    tools[open_index].closed = True
+                    stop_events.append(_stop_block(tools[open_index].index))
+                open_tools.clear()
+                for event in stop_events:
+                    yield event
+                yield _error_event(_LATE_TOOL_FRAGMENT)
+                return
             if state is None:
                 identity = fragment.get("id")
                 name = _get(function, "name")
@@ -237,18 +252,15 @@ async def translate_stream(
                 continue
             state.fragments.append(arguments)
             output_characters += len(arguments)
-            if not state.closed:
-                yield SseEvent(
-                    "content_block_delta",
-                    {
-                        "type": "content_block_delta",
-                        "index": state.index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": arguments,
-                        },
-                    },
-                )
+            if state.emitted:
+                yield _input_delta(state, arguments)
+            elif arguments.strip():
+                # Hold leading whitespace fragments until text arrives, so a
+                # blank argument string never reaches the client as invalid
+                # partial JSON; the non-streaming path maps it to an empty
+                # object (R31, R37).
+                state.emitted = True
+                yield _input_delta(state, "".join(state.fragments))
 
     if text_index is not None:
         yield _stop_block(text_index)
@@ -268,10 +280,7 @@ async def translate_stream(
     for state in tools.values():
         error = _tool_arguments_error("".join(state.fragments))
         if error is not None:
-            yield SseEvent(
-                "error",
-                {"type": "error", "error": {"type": "api_error", "message": error}},
-            )
+            yield _error_event(error)
             return
 
     yield SseEvent(
@@ -299,12 +308,30 @@ class _ToolState:
     id: str
     name: str
     fragments: list[str] = field(default_factory=list)
+    emitted: bool = False
     closed: bool = False
 
 
 def _stop_block(index: int) -> SseEvent:
     return SseEvent(
         "content_block_stop", {"type": "content_block_stop", "index": index}
+    )
+
+
+def _input_delta(state: _ToolState, arguments: str) -> SseEvent:
+    return SseEvent(
+        "content_block_delta",
+        {
+            "type": "content_block_delta",
+            "index": state.index,
+            "delta": {"type": "input_json_delta", "partial_json": arguments},
+        },
+    )
+
+
+def _error_event(message: str) -> SseEvent:
+    return SseEvent(
+        "error", {"type": "error", "error": {"type": "api_error", "message": message}}
     )
 
 

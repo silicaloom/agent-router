@@ -933,3 +933,114 @@ async def test_invalid_final_tool_json_ends_the_stream_with_an_error_event() -> 
     assert not any(event.event == "message_stop" for event in events)
     assert not any(event.event == "message_delta" for event in events)
     assert events[-2].event == "content_block_stop"
+
+
+async def test_a_blank_arguments_fragment_is_never_sent_as_partial_json() -> None:
+    blank = [
+        stream_chunk(
+            {
+                "tool_calls": [
+                    tool_fragment(0, id="call_1", name="noop", arguments="   ")
+                ]
+            }
+        ),
+        stream_chunk({}, "tool_calls"),
+    ]
+
+    events = [
+        event
+        async for event in translate_stream(
+            chunks(blank), canonical(STREAM_REQUEST), Usage()
+        )
+    ]
+
+    assert not any(
+        event.data.get("delta", {}).get("type") == "input_json_delta"
+        for event in events
+        if event.event == "content_block_delta"
+    )
+    assert [event.event for event in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+
+
+async def test_a_tool_stream_without_usage_estimates_text_and_arguments() -> None:
+    arguments = '{"path":"abcd.txt"}'
+    tool_stream = [
+        stream_chunk({"content": "hi"}),
+        stream_chunk(
+            {
+                "tool_calls": [
+                    tool_fragment(0, id="call_1", name="read_file", arguments=arguments)
+                ]
+            }
+        ),
+        stream_chunk({}, "tool_calls"),
+    ]
+    request = canonical(
+        {
+            **STREAM_REQUEST,
+            "system": "abcd",
+            "messages": [{"role": "user", "content": "ef"}],
+        }
+    )
+    usage = Usage()
+
+    events = [
+        event async for event in translate_stream(chunks(tool_stream), request, usage)
+    ]
+
+    [delta_event] = [event for event in events if event.event == "message_delta"]
+    assert delta_event.data["usage"] == {
+        "input_tokens": math.ceil(6 / 4),
+        "output_tokens": math.ceil((len("hi") + len(arguments)) / 4),
+    }
+    assert usage.estimated is True
+    assert usage.input_tokens == delta_event.data["usage"]["input_tokens"]
+    assert usage.output_tokens == delta_event.data["usage"]["output_tokens"]
+
+
+async def test_a_tool_fragment_after_a_closed_block_ends_with_an_error_event() -> None:
+    reopened = [
+        stream_chunk(
+            {
+                "tool_calls": [
+                    tool_fragment(
+                        0, id="call_1", name="read_file", arguments='{"path":'
+                    )
+                ]
+            }
+        ),
+        stream_chunk({"content": "after"}),
+        stream_chunk({"tool_calls": [tool_fragment(0, arguments='"a.txt"}')]}),
+    ]
+
+    events = [
+        event
+        async for event in translate_stream(
+            chunks(reopened), canonical(STREAM_REQUEST), Usage()
+        )
+    ]
+
+    assert [event.event for event in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_stop",
+        "error",
+    ]
+    assert events[-1].data == {
+        "type": "error",
+        "error": {
+            "type": "api_error",
+            "message": "upstream sent a tool call fragment after its block closed",
+        },
+    }
+    assert not any(event.event == "message_stop" for event in events)

@@ -520,6 +520,10 @@ def test_a_claude_code_session_completes_on_both_protocols(
     first_request, second_request = upstream.recorder.requests
     if protocol == "openai":
         assert first_request.path == "/v1/chat/completions"
+        assert first_request.body["messages"][0] == {
+            "role": "system",
+            "content": SYSTEM_PROMPT,
+        }
         assert first_request.body["tools"] == [
             {
                 "type": "function",
@@ -530,11 +534,31 @@ def test_a_claude_code_session_completes_on_both_protocols(
                 },
             }
         ]
-        assert any(
-            message.get("role") == "tool"
-            and message.get("tool_call_id") == "call_session"
+        assistant_message = next(
+            message
             for message in second_request.body["messages"]
+            if message.get("role") == "assistant" and message.get("tool_calls")
         )
+        assert assistant_message["tool_calls"] == [
+            {
+                "id": "call_session",
+                "type": "function",
+                "function": {
+                    "name": TOOL_NAME,
+                    "arguments": '{"path":"notes.txt"}',
+                },
+            }
+        ]
+        tool_message = next(
+            message
+            for message in second_request.body["messages"]
+            if message.get("role") == "tool"
+        )
+        assert tool_message == {
+            "role": "tool",
+            "tool_call_id": "call_session",
+            "content": RESULT_VALUE,
+        }
     else:
         assert first_request.path == "/v1/messages"
         assert first_request.body["system"] == SYSTEM_PROMPT
