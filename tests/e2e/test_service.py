@@ -60,6 +60,8 @@ def test_a_non_streaming_message_round_trips_and_replaces_the_model(
         f"{base_url(router)}/v1/messages",
         headers={
             "authorization": f"Bearer {router.token}",
+            "anthropic-version": "2023-06-01",
+            "anthropic-beta": "tools-2024-04-04",
             "cookie": "session=client-cookie",
             "x-client-token": "client-secret",
             "x-unrelated": "value",
@@ -76,6 +78,8 @@ def test_a_non_streaming_message_round_trips_and_replaces_the_model(
     assert recorded.body["tools"] == REQUEST_BODY["tools"]
     assert recorded.body["messages"] == REQUEST_BODY["messages"]
     assert recorded.headers["x-api-key"] == router.api_key
+    assert recorded.headers["anthropic-version"] == "2023-06-01"
+    assert recorded.headers["anthropic-beta"] == "tools-2024-04-04"
     for forbidden in ("authorization", "cookie", "x-client-token", "x-unrelated"):
         assert forbidden not in recorded.headers
 

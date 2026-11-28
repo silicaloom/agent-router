@@ -59,7 +59,7 @@ through the interface only.
 | `routing` | `resolve(config, model) -> Route` | Exact then prefix-wildcard then `default` matching; upstream model mapping |
 | `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`; `CanonicalRequest`, `UpstreamResult` | The canonical request/result model, the protocol registry, startup validation of configured protocol names, and the preference order for a provider that exposes several protocols |
 | `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
-| `ingress.anthropic` | `parse(body) -> CanonicalRequest`, `encode_message(...)`, `encode_stream(...)` | Anthropic field parsing, canonical response construction, SSE event encoding |
+| `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_stream(...)` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
 | `translation.openai` | `to_openai_request`, `to_anthropic_response`, `translate_stream` | All Anthropic-to-OpenAI and OpenAI-to-Anthropic mappings, including tool-call accumulation |
 | `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, streamed response passing |
 | `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult` | Chat Completions URL and auth, upstream SSE parsing, calls into `translation.openai` |

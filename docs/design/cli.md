@@ -28,4 +28,6 @@ file is not gated.
   and the process exits 0 after the log's shutdown record (R14).
 - **Startup text.** The lines are printed before `server.run` because the
   configured port is already known; the token is printed deliberately as
-  `ANTHROPIC_AUTH_TOKEN` (R12). No provider key appears.
+  `ANTHROPIC_AUTH_TOKEN` (R12). No provider key appears. The listener URL is
+  built by `service.listener_url`, which brackets `::1`, so the health body and
+  the printed `ANTHROPIC_BASE_URL` agree and stay valid URLs.

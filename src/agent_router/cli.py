@@ -15,7 +15,7 @@ from . import __version__
 from .auth import TokenError, generate_token, load_token
 from .config import ConfigError, load
 from .logging import RequestLog, redact
-from .service import create_app
+from .service import create_app, listener_url
 
 SAMPLE_CONFIG = """\
 # agent-router configuration.
@@ -126,7 +126,7 @@ def serve(args: argparse.Namespace) -> int:
         return 1
 
     app = create_app(config, token, logger)
-    listener = f"http://{config.host}:{config.port}"
+    listener = listener_url(config)
     print(f"agent-router {__version__} listening on {listener}", flush=True)
     print(f"ANTHROPIC_BASE_URL={listener}", flush=True)
     print(f"ANTHROPIC_AUTH_TOKEN={token}", flush=True)

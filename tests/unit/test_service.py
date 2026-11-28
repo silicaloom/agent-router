@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,16 @@ class FakeUpstream:
         return self.result
 
 
+@dataclass
+class Harness:
+    app: service.App
+    logger: RequestLog
+    fake: FakeUpstream
+    token: str
+    config: config.Config
+    log_path: Path
+
+
 def make_config(tmp_path: Path) -> config.Config:
     provider = config.Provider(
         name="first",
@@ -68,21 +79,21 @@ def make_config(tmp_path: Path) -> config.Config:
     )
 
 
-def make_app(
-    tmp_path: Path, result: UpstreamResult | None = None
-) -> tuple[service.App, RequestLog, FakeUpstream]:
+def make_app(tmp_path: Path, result: UpstreamResult | None = None) -> Harness:
     loaded = make_config(tmp_path)
     token = auth.generate_token()
-    log = RequestLog(loaded.logging.path)
-    app = service.create_app(loaded, token, log)
+    logger = RequestLog(loaded.logging.path)
+    app = service.create_app(loaded, token, logger)
     fake = FakeUpstream(result or UpstreamResult(status=200, body=MESSAGE))
     adapters.register_upstream("anthropic", fake)  # type: ignore[arg-type]
-    return app, log, fake
-
-
-@pytest.fixture
-def anyio_backend() -> str:
-    return "asyncio"
+    return Harness(
+        app=app,
+        logger=logger,
+        fake=fake,
+        token=token,
+        config=loaded,
+        log_path=loaded.logging.path,
+    )
 
 
 async def call(
@@ -114,37 +125,54 @@ async def call(
         )
 
 
-async def test_health_is_public_and_reports_no_secret(tmp_path: Path) -> None:
-    app, _, _ = make_app(tmp_path)
-    token = app.state.token
+def log_records(harness: Harness) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in harness.log_path.read_text().splitlines()]
 
-    response = await call(app, "GET", "/health")
+
+async def test_health_is_public_and_reports_no_secret(tmp_path: Path) -> None:
+    harness = make_app(tmp_path)
+
+    response = await call(harness.app, "GET", "/health")
 
     assert response.status_code == 200
     body = response.json()
     assert body["version"]
     assert body["listener"] == "http://127.0.0.1:8787"
     assert body["providers"] == ["first"]
-    assert token not in response.text
+    assert harness.token not in response.text
     assert "provider-key" not in response.text
 
 
-async def test_requests_without_a_token_are_rejected(tmp_path: Path) -> None:
-    app, _, fake = make_app(tmp_path)
+async def test_health_is_logged(tmp_path: Path) -> None:
+    harness = make_app(tmp_path)
 
-    response = await call(app, "POST", "/v1/messages", json_body=REQUEST_BODY)
+    await call(harness.app, "GET", "/health")
+
+    [record] = log_records(harness)
+    assert record["status"] == 200
+    assert record["model"] is None
+    assert record["provider"] is None
+    assert record["protocol"] is None
+    assert "request_id" in record
+    assert "duration_ms" in record
+
+
+async def test_requests_without_a_token_are_rejected(tmp_path: Path) -> None:
+    harness = make_app(tmp_path)
+
+    response = await call(harness.app, "POST", "/v1/messages", json_body=REQUEST_BODY)
 
     assert response.status_code == 401
     assert response.json()["error"]["type"] == "authentication_error"
-    assert not fake.calls
+    assert not harness.fake.calls
 
 
 @pytest.mark.parametrize("header", ["authorization", "x-api-key"])
 async def test_a_wrong_token_is_rejected(tmp_path: Path, header: str) -> None:
-    app, _, fake = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
     response = await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
         token="wrong-token",
@@ -153,40 +181,42 @@ async def test_a_wrong_token_is_rejected(tmp_path: Path, header: str) -> None:
     )
 
     assert response.status_code == 401
-    assert not fake.calls
+    assert not harness.fake.calls
 
 
 @pytest.mark.parametrize("header", ["authorization", "x-api-key"])
 async def test_either_token_header_is_accepted(tmp_path: Path, header: str) -> None:
-    app, _, fake = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
     response = await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
-        token=app.state.token,
+        token=harness.token,
         header=header,
         json_body=REQUEST_BODY,
     )
 
     assert response.status_code == 200
-    assert len(fake.calls) == 1
+    assert len(harness.fake.calls) == 1
 
 
-async def test_a_message_request_uses_the_route_upstream_model(tmp_path: Path) -> None:
-    app, _, fake = make_app(tmp_path)
+async def test_a_message_request_uses_the_route_upstream_model(
+    tmp_path: Path,
+) -> None:
+    harness = make_app(tmp_path)
 
     response = await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
-        token=app.state.token,
+        token=harness.token,
         json_body=REQUEST_BODY,
     )
 
     assert response.status_code == 200
     assert response.json() == MESSAGE
-    request, provider, timeout = fake.calls[0]
+    request, provider, timeout = harness.fake.calls[0]
     assert request.model == "claude-sonnet-4-5"
     assert request.upstream_model == "upstream-model"
     assert request.original == REQUEST_BODY
@@ -195,73 +225,75 @@ async def test_a_message_request_uses_the_route_upstream_model(tmp_path: Path) -
 
 
 async def test_a_route_miss_is_a_400_listing_patterns(tmp_path: Path) -> None:
-    app, _, fake = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
     response = await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
-        token=app.state.token,
+        token=harness.token,
         json_body={**REQUEST_BODY, "model": "unknown-model"},
     )
 
     assert response.status_code == 400
     assert "claude-sonnet-4-5" in response.json()["error"]["message"]
-    assert not fake.calls
+    assert not harness.fake.calls
 
 
 async def test_invalid_json_is_a_400(tmp_path: Path) -> None:
-    app, _, fake = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
     response = await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
-        token=app.state.token,
+        token=harness.token,
         content=b"{not json",
         headers={"content-type": "application/json"},
     )
 
     assert response.status_code == 400
     assert response.json()["error"]["type"] == "invalid_request_error"
-    assert not fake.calls
+    assert not harness.fake.calls
 
 
 async def test_unknown_path_is_a_404_in_the_anthropic_envelope(
     tmp_path: Path,
 ) -> None:
-    app, _, _ = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
-    response = await call(app, "GET", "/v1/unknown", token=app.state.token)
+    response = await call(harness.app, "GET", "/v1/unknown", token=harness.token)
 
     assert response.status_code == 404
     assert response.json()["type"] == "error"
+    assert log_records(harness)[0]["status"] == 404
 
 
 async def test_wrong_method_is_a_405_in_the_anthropic_envelope(
     tmp_path: Path,
 ) -> None:
-    app, _, _ = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
-    response = await call(app, "GET", "/v1/messages", token=app.state.token)
+    response = await call(harness.app, "GET", "/v1/messages", token=harness.token)
 
     assert response.status_code == 405
     assert response.json()["type"] == "error"
+    assert log_records(harness)[0]["status"] == 405
 
 
 async def test_upstream_errors_keep_the_status_and_map_the_type(
     tmp_path: Path,
 ) -> None:
-    app, _, _ = make_app(
+    harness = make_app(
         tmp_path,
         result=UpstreamResult(status=429, body={"error": "slow down"}),
     )
 
     response = await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
-        token=app.state.token,
+        token=harness.token,
         json_body=REQUEST_BODY,
     )
 
@@ -270,19 +302,24 @@ async def test_upstream_errors_keep_the_status_and_map_the_type(
 
 
 async def test_requests_and_errors_are_logged_without_secrets(tmp_path: Path) -> None:
-    app, _, _ = make_app(tmp_path)
+    harness = make_app(tmp_path)
 
     await call(
-        app,
+        harness.app,
         "POST",
         "/v1/messages",
-        token=app.state.token,
+        token=harness.token,
         json_body=REQUEST_BODY,
     )
-    await call(app, "POST", "/v1/messages", token="wrong-token", json_body=REQUEST_BODY)
+    await call(
+        harness.app,
+        "POST",
+        "/v1/messages",
+        token="wrong-token",
+        json_body=REQUEST_BODY,
+    )
 
-    lines = app.state.config.logging.path.read_text().splitlines()
-    records = [json.loads(line) for line in lines]
+    records = log_records(harness)
     assert len(records) == 2
     assert {record["status"] for record in records} == {200, 401}
     assert records[0]["provider"] == "first"
@@ -290,5 +327,12 @@ async def test_requests_and_errors_are_logged_without_secrets(tmp_path: Path) ->
     assert records[0]["model"] == "claude-sonnet-4-5"
     assert "duration_ms" in records[0]
     assert "request_id" in records[0]
-    assert app.state.token not in app.state.config.logging.path.read_text()
-    assert "provider-key" not in app.state.config.logging.path.read_text()
+    contents = harness.log_path.read_text()
+    assert harness.token not in contents
+    assert "provider-key" not in contents
+
+
+def test_listener_url_brackets_ipv6(tmp_path: Path) -> None:
+    loaded = replace(make_config(tmp_path), host="::1")
+
+    assert service.listener_url(loaded) == "http://[::1]:8787"

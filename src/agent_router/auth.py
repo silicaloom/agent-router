@@ -49,9 +49,14 @@ def authorize(headers: Mapping[str, str], token: str) -> bool:
         if (
             len(parts) == 2
             and parts[0].lower() == "bearer"
-            and hmac.compare_digest(parts[1].strip(), token)
+            and _same(parts[1].strip(), token)
         ):
             return True
 
     api_key = lowered.get("x-api-key")
-    return api_key is not None and hmac.compare_digest(api_key.strip(), token)
+    return api_key is not None and _same(api_key.strip(), token)
+
+
+def _same(candidate: str, token: str) -> bool:
+    """Constant-time comparison that also accepts non-ASCII header values."""
+    return hmac.compare_digest(candidate.encode("utf-8"), token.encode("utf-8"))

@@ -75,6 +75,8 @@ def test_authorize_rejects_a_missing_or_wrong_token() -> None:
     assert not auth.authorize({"authorization": "Bearer wrong"}, TOKEN)
     assert not auth.authorize({"x-api-key": "wrong"}, TOKEN)
     assert not auth.authorize({"authorization": "Basic abc"}, TOKEN)
+    assert not auth.authorize({"x-api-key": "tökén"}, TOKEN)
+    assert not auth.authorize({"authorization": "Bearer tökén"}, TOKEN)
 
 
 def test_authorize_accepts_a_match_in_either_header() -> None:

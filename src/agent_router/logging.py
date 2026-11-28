@@ -38,8 +38,10 @@ class RequestLog:
     def __init__(self, path: Path, level: str = "info") -> None:
         self.path = path
         self.threshold = _LEVELS.get(level.lower(), _LEVELS["info"])
+        created = not path.parent.exists()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.parent.chmod(0o700)
+        if created:
+            path.parent.chmod(0o700)
         path.touch(exist_ok=True)
         path.chmod(0o600)
         self._lock = threading.Lock()

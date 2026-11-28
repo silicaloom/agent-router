@@ -28,10 +28,12 @@ This file is not gated.
   exits 0 (R12, R14).
 - **Health.** `GET /health` is unauthenticated and calls no upstream; it
   returns version, listener, and provider names only (R13).
-- **Logged auth failures.** The auth middleware rejects before the route
-  handler exists in the call stack, so it writes the 401 record itself, with
-  model, provider, and protocol null. Every other path is logged in the
-  handler's `finally`, so a request always produces exactly one record (R36).
+- **One record per request.** A message request is logged in its handler's
+  `finally`. An auth failure is logged by the middleware, because the handler
+  is never reached. `/health` and a routing-level 404/405 are logged by their
+  own handler or exception handler. Model, provider, and protocol are null on
+  the paths that have none, so every request produces exactly one JSONL record
+  and no path logs twice (R36).
 - **No protocol branch.** Request handling asks the registry for the ingress
   and the selected upstream; the only protocol name in the module is the
   ingress constant. That keeps authentication, routing, and logging free of

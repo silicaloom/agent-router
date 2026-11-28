@@ -51,7 +51,14 @@ async def test_send_forwards_the_request_with_the_provider_key(
         return httpx.Response(200, json=MESSAGE)
 
     install_transport(monkeypatch, handler)
-    request = CanonicalRequest(original=BODY, model="claude-sonnet-4-5")
+    request = CanonicalRequest(
+        original=BODY,
+        model="claude-sonnet-4-5",
+        headers={
+            "anthropic-version": "2023-06-01",
+            "anthropic-beta": "tools-2024-04-04",
+        },
+    )
     request = request.with_upstream_model("upstream-model")
 
     result = await AnthropicUpstream().send(request, provider(), 10.0)
@@ -61,6 +68,8 @@ async def test_send_forwards_the_request_with_the_provider_key(
     forwarded = seen[0]
     assert str(forwarded.url) == "https://upstream.example.com/v1/messages"
     assert forwarded.headers["x-api-key"] == "provider-key"
+    assert forwarded.headers["anthropic-version"] == "2023-06-01"
+    assert forwarded.headers["anthropic-beta"] == "tools-2024-04-04"
     assert "authorization" not in forwarded.headers
     assert "cookie" not in forwarded.headers
     payload = json.loads(forwarded.content)

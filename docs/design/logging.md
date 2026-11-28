@@ -18,10 +18,12 @@ This file is not gated.
   redacted before serialization, and `errors.error_response` calls the same
   `redact`, so the file, stdout/stderr messages, and error bodies share one
   policy (R37).
-- **Privacy of the sink.** The log directory is created 0700 and the file is
-  tightened to 0600 on every startup, including a pre-existing permissive
-  file. The level filter accepts `debug` through `error`; even `debug` records
-  no sensitive content because none is ever passed in (R38).
+- **Privacy of the sink.** A directory the logger creates is 0700; an
+  existing directory from a custom `logging.path` is left as it is, so a
+  user's `~/logs` is not silently chmodded. The log file is tightened to 0600
+  on every startup, including a pre-existing permissive file. The level filter
+  accepts `debug` through `error`; even `debug` records no sensitive content
+  because none is ever passed in (R38).
 - **Lifecycle records.** Startup and shutdown are records with an `event`
   field rather than free text. That keeps the file uniformly JSONL and gives
   the release smoke test something deterministic to read (R36).

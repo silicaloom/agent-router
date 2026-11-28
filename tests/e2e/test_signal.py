@@ -107,10 +107,15 @@ def test_signal_stops_the_server_flushes_logs_and_exits_zero(
     assert "startup" in events
     assert "shutdown" in events
     request_records = [record for record in records if "request_id" in record]
-    assert len(request_records) == 1
-    assert request_records[0]["status"] == 200
-    assert request_records[0]["provider"] == "mock"
-    assert request_records[0]["protocol"] == "anthropic"
+    message_records = [
+        record for record in request_records if record["provider"] == "mock"
+    ]
+    assert len(message_records) == 1
+    assert message_records[0]["status"] == 200
+    assert message_records[0]["protocol"] == "anthropic"
+    health_records = [record for record in request_records if record["model"] is None]
+    assert len(health_records) == 1
+    assert health_records[0]["status"] == 200
 
     contents = log_path.read_text()
     assert api_key not in contents

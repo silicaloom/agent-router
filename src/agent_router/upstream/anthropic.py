@@ -20,7 +20,9 @@ class AnthropicUpstream:
         """POST the original body to the provider's Messages endpoint.
 
         The client's authorization and cookies are never forwarded: only the
-        provider's ``x-api-key`` authenticates the upstream call.
+        provider's ``x-api-key`` authenticates the upstream call. The ingress
+        adapter's selected protocol headers (``anthropic-version`` and
+        ``anthropic-beta``) are kept.
         """
         url = provider.anthropic_messages_url()
         payload = dict(request.original)
@@ -30,6 +32,7 @@ class AnthropicUpstream:
             "content-type": "application/json",
             "x-api-key": provider.api_key,
         }
+        headers.update(request.headers)
 
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:

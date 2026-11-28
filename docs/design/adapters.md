@@ -4,12 +4,15 @@ Decisions inside `agent_router.adapters`, within the approved architecture.
 This file is not gated.
 
 - **Canonical request shape.** `CanonicalRequest` carries the original ingress
-  JSON, the client model name, the streaming flag, and an optional upstream
-  model. The original body is kept because the Anthropic-compatible path
-  forwards it unchanged; normalized fields are what the service and future
-  translators read. `upstream_model` starts as `None` and is set after routing
-  with `with_upstream_model`, since a route is the only place that names the
-  provider's model (R22, R24, ADR 0002).
+  JSON, the client model name, the streaming flag, an optional upstream model,
+  and the protocol headers the ingress selected. The original body is kept
+  because the Anthropic-compatible path forwards it unchanged; normalized
+  fields are what the service and future translators read. `upstream_model`
+  starts as `None` and is set after routing with `with_upstream_model`, since
+  a route is the only place that names the provider's model (R22, R24,
+  ADR 0002). The ingress adapter selects only protocol headers
+  (`anthropic-version`, `anthropic-beta`); authentication and unrelated client
+  headers never enter the canonical request (R26).
 - **Upstream result.** `UpstreamResult` carries the upstream HTTP status and
   the decoded JSON object. Protocol-specific decoding stays in the upstream
   adapter; the service maps the status and asks the ingress adapter to encode

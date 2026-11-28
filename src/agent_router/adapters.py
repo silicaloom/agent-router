@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from .config import Provider
@@ -25,6 +26,7 @@ class CanonicalRequest:
     model: str
     stream: bool = False
     upstream_model: str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
 
     def with_upstream_model(self, model: str) -> CanonicalRequest:
         """Return a copy that sends ``model`` to the provider."""
@@ -42,8 +44,10 @@ class UpstreamResult:
 class IngressAdapter(Protocol):
     """Parse a client request and encode a response in the client protocol."""
 
-    def parse(self, body: dict[str, Any]) -> CanonicalRequest:
-        """Parse a decoded request body."""
+    def parse(
+        self, body: dict[str, Any], headers: Mapping[str, str]
+    ) -> CanonicalRequest:
+        """Parse a decoded request body and its protocol headers."""
 
     def encode_message(self, message: dict[str, Any]) -> dict[str, Any]:
         """Encode a non-streaming response."""
