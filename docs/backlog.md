@@ -228,3 +228,20 @@ Acceptance criteria:
 - The architecture and module docs reflect the implemented seams, and
   `make check` and `make e2e` pass locally and in CI. (R39, R43)
 
+
+## S08: OpenAI-compatible base URLs that carry a version path
+
+Status: Done
+
+Acceptance criteria:
+- An `openai_base_url` with its own path, such as
+  `https://host/api/v3` or `https://host/api/plan/v3`, receives
+  `POST <base>/chat/completions` with no inserted `/v1`; an existing `/v1`
+  base is unchanged and a bare origin still gets `/v1/chat/completions`.
+  (R25)
+- Unit tests cover the versioned-path case alongside the `/v1` and bare-origin
+  cases, and `make check` and `make e2e` pass locally and in CI. (R43, R45)
+
+Notes:
+- The base URL's own path is the version authority; the adapter no longer
+  assumes every OpenAI-compatible provider exposes `/v1`.

@@ -31,6 +31,10 @@ and progress is in `docs/backlog.md`.
   redundant or written to raise coverage.
 - Never commit to `main`. One branch and one squash-merged pull request per
   slice.
+- Never print, echo, `cat`, or paste an API key, access token, or other secret
+  into the session. Read a secret only inside a process that uses it, and mask
+  it in every output; do not dump credential-bearing files or environment
+  variables.
 - Documents are in the `language` of `.nightshift`, except the words that
   scripts read: `Status:` lines with their values, `## Snn:`,
   `Acceptance criteria:`, `Notes:`, `Fixes:`, and `Closes:`. Code, comments, and
