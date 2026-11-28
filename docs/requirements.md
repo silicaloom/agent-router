@@ -28,10 +28,10 @@ logging, or the CLI.
    `--version`; an unknown subcommand or flag exits non-zero and prints usage.
 2. `agent-router init` creates `~/.agent-router/` (mode 0700) and
    `config.toml` (mode 0600) with a commented example. The example covers (a) a
-   provider that supports both Anthropic-compatible and OpenAI-compatible
-   protocols and (b) an OpenAI-compatible-only provider, using placeholder
-   base URLs and `${ENV_VAR}` key references. An existing config is not
-   overwritten unless `--force` is passed; the command prints the next steps.
+   provider that exposes only an Anthropic-compatible interface and (b) an
+   OpenAI-compatible-only provider, using placeholder base URLs and
+   `${ENV_VAR}` key references. An existing config is not overwritten unless
+   `--force` is passed; the command prints the next steps.
 3. `agent-router init` creates `~/.agent-router/token` (mode 0600) containing
    at least 32 bytes of cryptographically secure random local access token;
    an existing token file is preserved.

@@ -12,8 +12,8 @@ Status: Todo
 Acceptance criteria:
 - `agent-router --version` prints a semantic version; `init` creates
   `~/.agent-router/` (0700) with a commented `config.toml` and `token` (0600)
-  whose sample covers a both-protocol and an OpenAI-only provider using
-  placeholders only; an existing file is kept unless `--force`; an unknown
+  whose sample covers an Anthropic-compatible-only and an OpenAI-only provider
+  using placeholders only; an existing file is kept unless `--force`; an unknown
   command or flag exits non-zero with usage. (R1, R2, R3, R8)
 - `serve` loads a valid config and rejects a missing file, TOML or type errors,
   an unknown provider, a missing `${ENV_VAR}`, a group- or other-readable

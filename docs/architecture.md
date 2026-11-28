@@ -99,17 +99,16 @@ available and preferred.
 host = "127.0.0.1"
 port = 8787
 
-[providers.example-both]
+[providers.example-anthropic]
 api_key = "${EXAMPLE_API_KEY}"
 anthropic_base_url = "https://provider.example.com"
-openai_base_url = "https://provider.example.com/v1"
 
 [providers.example-openai]
 api_key = "${EXAMPLE_OPENAI_KEY}"
 openai_base_url = "https://provider.example.com/v1"
 
 [routes."claude-*"]
-provider = "example-both"
+provider = "example-anthropic"
 
 [routes.default]
 provider = "example-openai"
