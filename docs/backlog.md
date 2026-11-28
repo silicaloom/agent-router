@@ -7,7 +7,7 @@ end.
 
 ## S01: Walking skeleton: init, serve, health, and one non-streaming message
 
-Status: In progress
+Status: Done
 
 Acceptance criteria:
 - `agent-router --version` prints a semantic version; `init` creates
@@ -42,6 +42,16 @@ Acceptance criteria:
   `scripts/check-docs.py`, `CLAUDE.md`, and README run and install steps
   exist. (R9, R43, R44, R45, R46)
 - SIGINT or SIGTERM stops the server, flushes logs, and exits 0. (R14)
+
+Notes:
+- S02: routing already supports exact, prefix wildcard, `default`, and a miss,
+  and the Anthropic ingress already carries `anthropic-version` and
+  `anthropic-beta`; add streaming SSE, `count_tokens`, the body and timeout
+  limits, and the upstream error/timeout tests.
+- S03: register the OpenAI-compatible upstream adapter. Until then a request
+  routed to the sample's OpenAI-only provider reports `UnknownProtocol`.
+- S07: configured protocol names are not validated at startup yet; add that
+  validation with the adapter registry.
 
 ## S02: Streaming, error mapping, and limits on the Anthropic-compatible path
 
