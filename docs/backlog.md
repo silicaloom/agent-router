@@ -126,7 +126,7 @@ Notes:
 
 ## S04: Streaming OpenAI-compatible text
 
-Status: Todo
+Status: Done
 
 Acceptance criteria:
 - `stream: true` yields a valid Anthropic SSE sequence with incremental text
@@ -142,6 +142,17 @@ Acceptance criteria:
   translation, and e2e uses an OpenAI streaming mock. (R36, R37, R38, R44,
   R45)
 - `make check` and `make e2e` pass locally and in CI. (R43)
+
+Notes:
+- S05: `translation.openai` still drops `tools` and `tool_choice`; add those
+  mappings there for the non-streaming tool round trip. `translate_stream`
+  ignores `delta.tool_calls` for now.
+- S06: `translate_stream` handles only text deltas; add the tool-call block
+  allocation, `content_block_start` for `tool_use`, and `input_json_delta`
+  fragments, and end a stream with an `error` event on invalid final JSON.
+- S07: the OpenAI upstream's stream wrapper owns the `httpx` response and
+  client, because closing a chunk iterator that was never started does not run
+  its cleanup; keep that ownership if the adapter seam moves.
 
 ## S05: Tool calls on the OpenAI-compatible path (non-streaming)
 

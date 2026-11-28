@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
 
 from agent_router import config
-from agent_router.adapters import CanonicalRequest
-from agent_router.errors import RequestValidationError, UpstreamError
+from agent_router.adapters import CanonicalRequest, UpstreamResult, UpstreamStream
+from agent_router.errors import UpstreamError
 from agent_router.upstream.openai import OpenAIUpstream
 
 BODY = {
@@ -46,18 +48,139 @@ def request(stream: bool = False) -> CanonicalRequest:
     ).with_upstream_model("upstream-model")
 
 
-async def test_a_streaming_request_is_rejected_before_a_call(
+STREAM_BYTES = (
+    b'data: {"choices":[{"index":0,"delta":{"content":"hello "},'
+    b'"finish_reason":null}]}\n\n'
+    b'data: {"choices":[{"index":0,"delta":{"content":"world"},'
+    b'"finish_reason":null}]}\n\n'
+    b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+    b'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+async def test_a_streaming_request_returns_translated_events(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     seen: list[httpx.Request] = []
+
+    def handler(sent: httpx.Request) -> httpx.Response:
+        seen.append(sent)
+        return httpx.Response(200, content=STREAM_BYTES)
+
+    install_transport(monkeypatch, handler)
+
+    result = await OpenAIUpstream().send(request(stream=True), provider(), 10.0)
+
+    assert isinstance(result, UpstreamStream)
+    assert result.status == 200
+    events = [event async for event in result.events]
+    assert [event.event for event in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+    assert result.usage.input_tokens == 7
+    assert result.usage.output_tokens == 2
+    assert result.usage.estimated is False
+
+    payload = json.loads(seen[0].content)
+    assert payload["stream"] is True
+    assert payload["stream_options"] == {"include_usage": True}
+    assert payload["n"] == 1
+
+
+async def test_a_streaming_non_success_status_is_returned_for_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     install_transport(
-        monkeypatch, lambda sent: seen.append(sent) or httpx.Response(200)
+        monkeypatch,
+        lambda sent: httpx.Response(429, json={"error": {"message": "slow down"}}),
     )
 
-    with pytest.raises(RequestValidationError):
+    result = await OpenAIUpstream().send(request(stream=True), provider(), 10.0)
+
+    assert isinstance(result, UpstreamResult)
+    assert result.status == 429
+    assert result.body == {"error": {"message": "slow down"}}
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (httpx.ReadTimeout("too slow"), 504),
+        (httpx.ConnectError("refused"), 502),
+    ],
+)
+async def test_streaming_transport_failures_are_mapped(
+    monkeypatch: pytest.MonkeyPatch,
+    failure: httpx.HTTPError,
+    status: int,
+) -> None:
+    def handler(sent: httpx.Request) -> httpx.Response:
+        raise failure
+
+    install_transport(monkeypatch, handler)
+
+    with pytest.raises(UpstreamError) as error:
         await OpenAIUpstream().send(request(stream=True), provider(), 10.0)
 
-    assert seen == []
+    assert error.value.status == status
+    assert "first" in error.value.message
+    assert provider().openai_chat_completions_url() in error.value.message
+
+
+class RecordingByteStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def __aiter__(self) -> Any:
+        yield (
+            b'data: {"choices":[{"index":0,"delta":{"content":"hi"},'
+            b'"finish_reason":null}]}\n\n'
+        )
+        yield b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
+        yield b"data: [DONE]\n\n"
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_abandoning_the_stream_closes_the_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = RecordingByteStream()
+    install_transport(monkeypatch, lambda sent: httpx.Response(200, stream=stream))
+
+    result = await OpenAIUpstream().send(request(stream=True), provider(), 10.0)
+
+    assert isinstance(result, UpstreamStream)
+    assert await anext(result.events) is not None
+    await result.events.aclose()
+
+    assert stream.closed is True
+
+
+async def test_an_invalid_stream_event_is_a_502(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_transport(
+        monkeypatch, lambda sent: httpx.Response(200, content=b"data: not json\n\n")
+    )
+
+    result = await OpenAIUpstream().send(request(stream=True), provider(), 10.0)
+
+    assert isinstance(result, UpstreamStream)
+    with pytest.raises(UpstreamError) as error:
+        [event async for event in result.events]
+
+    assert error.value.status == 502
+    assert "first" in error.value.message
+    assert provider().openai_chat_completions_url() in error.value.message
 
 
 async def test_a_non_success_status_is_returned_for_mapping(

@@ -223,11 +223,53 @@ def start_mock_upstream(
     return MockUpstream(server=ServerThread(app).start(), recorder=recorder)
 
 
+def _openai_sse(data: dict[str, Any] | str) -> str:
+    payload = data if isinstance(data, str) else json.dumps(data)
+    return f"data: {payload}\n\n"
+
+
+async def _openai_stream_events(
+    recorder: Recorder, stream_delay: float, include_usage: bool
+) -> Any:
+    def chunk(
+        delta: dict[str, Any], finish_reason: str | None = None
+    ) -> dict[str, Any]:
+        return {
+            "id": "chatcmpl-stream",
+            "object": "chat.completion.chunk",
+            "model": "provider-reported-model",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+        }
+
+    yield _openai_sse(chunk({"role": "assistant", "content": ""}))
+    yield _openai_sse(chunk({"content": "hello "}))
+    await asyncio.sleep(stream_delay)
+    yield _openai_sse(chunk({"content": "world"}))
+    yield _openai_sse(chunk({}, "stop"))
+    if include_usage:
+        yield _openai_sse(
+            {
+                "id": "chatcmpl-stream",
+                "object": "chat.completion.chunk",
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 7,
+                    "completion_tokens": 4,
+                    "total_tokens": 11,
+                },
+            }
+        )
+    yield _openai_sse("[DONE]")
+    recorder.finished.set()
+
+
 def start_mock_openai_upstream(
     response_body: dict[str, Any] | None = None,
     *,
     status: int = 200,
     delay: float = 0.0,
+    stream_delay: float = 0.4,
+    include_usage: bool = True,
 ) -> MockUpstream:
     recorder = Recorder()
 
@@ -244,6 +286,11 @@ def start_mock_openai_upstream(
             return JSONResponse(
                 {"error": {"message": "upstream-error-body"}},
                 status_code=status,
+            )
+        if body.get("stream"):
+            return StreamingResponse(
+                _openai_stream_events(recorder, stream_delay, include_usage),
+                media_type="text/event-stream",
             )
         return JSONResponse(response_body or OPENAI_MESSAGE)
 
