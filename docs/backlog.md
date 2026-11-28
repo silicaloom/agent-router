@@ -126,7 +126,7 @@ Notes:
 
 ## S04: Streaming OpenAI-compatible text
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - `stream: true` yields a valid Anthropic SSE sequence with incremental text

@@ -5,13 +5,14 @@ from typing import Any
 
 import pytest
 
-from agent_router.adapters import CanonicalRequest
+from agent_router.adapters import CanonicalRequest, Usage
 from agent_router.errors import RequestValidationError
 from agent_router.translation.openai import (
     estimate_input_tokens,
     response_usage,
     to_anthropic_response,
     to_openai_request,
+    translate_stream,
 )
 
 REQUEST = {
@@ -59,6 +60,7 @@ def canonical(
     request = CanonicalRequest(
         original=body,
         model=str(body["model"]),
+        stream=bool(body.get("stream", False)),
         headers=headers or {},
     )
     return request.with_upstream_model(upstream_model)
@@ -259,3 +261,147 @@ def test_missing_choices_are_empty_content() -> None:
 
     assert message["content"] == []
     assert message["stop_reason"] == "end_turn"
+
+
+STREAM_REQUEST = {**REQUEST, "stream": True}
+
+STREAM_CHUNKS: list[dict[str, Any]] = [
+    {
+        "id": "chatcmpl-stream",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"role": "assistant", "content": ""},
+                "finish_reason": None,
+            }
+        ],
+    },
+    {
+        "id": "chatcmpl-stream",
+        "choices": [
+            {"index": 0, "delta": {"content": "hello "}, "finish_reason": None}
+        ],
+    },
+    {
+        "id": "chatcmpl-stream",
+        "choices": [{"index": 0, "delta": {"content": "world"}, "finish_reason": None}],
+    },
+    {
+        "id": "chatcmpl-stream",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+    },
+    {
+        "id": "chatcmpl-stream",
+        "choices": [],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11},
+    },
+]
+
+
+async def chunks(items: list[dict[str, Any]]) -> Any:
+    for item in items:
+        yield item
+
+
+def test_a_streaming_request_sets_stream_and_usage_options() -> None:
+    body = to_openai_request(canonical(STREAM_REQUEST))
+
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["n"] == 1
+    assert "stream_options" not in to_openai_request(canonical())
+
+
+async def test_stream_chunks_become_anthropic_events() -> None:
+    usage = Usage()
+
+    events = [
+        event
+        async for event in translate_stream(
+            chunks(STREAM_CHUNKS), canonical(STREAM_REQUEST), usage
+        )
+    ]
+
+    assert [event.event for event in events] == [
+        "message_start",
+        "content_block_start",
+        "content_block_delta",
+        "content_block_delta",
+        "content_block_stop",
+        "message_delta",
+        "message_stop",
+    ]
+    assert events[0].data["message"]["model"] == "upstream-model"
+    assert events[0].data["message"]["usage"] == {
+        "input_tokens": 0,
+        "output_tokens": 0,
+    }
+    assert events[1].data["index"] == 0
+    assert events[1].data["content_block"] == {"type": "text", "text": ""}
+    assert [
+        event.data["delta"]["text"]
+        for event in events
+        if event.event == "content_block_delta"
+    ] == ["hello ", "world"]
+    assert events[4].data == {"type": "content_block_stop", "index": 0}
+    assert events[5].data == {
+        "type": "message_delta",
+        "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+        "usage": {"input_tokens": 7, "output_tokens": 4},
+    }
+    assert events[6].data == {"type": "message_stop"}
+    assert usage.input_tokens == 7
+    assert usage.output_tokens == 4
+    assert usage.estimated is False
+
+
+async def test_a_stream_finish_reason_sets_the_stop_reason() -> None:
+    events = [
+        event
+        async for event in translate_stream(
+            chunks(
+                [
+                    {
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": "hi"},
+                                "finish_reason": None,
+                            }
+                        ]
+                    },
+                    {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
+                ]
+            ),
+            canonical(STREAM_REQUEST),
+            Usage(),
+        )
+    ]
+
+    [delta_event] = [event for event in events if event.event == "message_delta"]
+    assert delta_event.data["delta"]["stop_reason"] == "max_tokens"
+
+
+async def test_a_stream_without_usage_estimates_both_sides() -> None:
+    request = canonical(
+        {
+            **STREAM_REQUEST,
+            "system": "abcdefgh",
+            "messages": [{"role": "user", "content": "abc"}],
+        }
+    )
+    usage = Usage()
+
+    events = [
+        event
+        async for event in translate_stream(chunks(STREAM_CHUNKS[:4]), request, usage)
+    ]
+
+    [delta_event] = [event for event in events if event.event == "message_delta"]
+    assert delta_event.data["usage"] == {
+        "input_tokens": math.ceil(11 / 4),
+        "output_tokens": math.ceil(len("hello world") / 4),
+    }
+    assert usage.estimated is True
+    assert usage.input_tokens == delta_event.data["usage"]["input_tokens"]
+    assert usage.output_tokens == delta_event.data["usage"]["output_tokens"]

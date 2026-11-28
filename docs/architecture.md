@@ -64,7 +64,7 @@ through the interface only.
 | `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_count_tokens(...)`, `encode_stream(event) -> bytes` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
 | `translation.openai` | `to_openai_request`, `to_anthropic_response`, `translate_stream` | All Anthropic-to-OpenAI and OpenAI-to-Anthropic mappings, including tool-call accumulation |
 | `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream`, `count_tokens(...) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, SSE parsing and usage collection, streamed response passing |
-| `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult` | Chat Completions URL and auth, upstream SSE parsing, calls into `translation.openai` |
+| `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream` | Chat Completions URL and auth, upstream SSE parsing, calls into `translation.openai` for buffered and streamed responses |
 | `service` | `create_app(config, token, logger) -> ASGI app` | Authentication order, body limit, request lifecycle, error rendering, cancellation, logging middleware |
 | `errors` | `error_response(status, type, message)`, `map_upstream(status)` | Anthropic error envelope, redacted messages, and status-to-error-type mapping |
 | `logging` | `RequestLog.record(...)`, `redact(text) -> str` | JSONL sink, file and directory modes, credential and body redaction |

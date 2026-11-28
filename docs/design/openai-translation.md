@@ -73,6 +73,20 @@ architecture. This file is not gated.
   the tool slices add them; `image`, `document`, and `audio` are rejected with
   400 naming the type (R35). `cache_control` inside a text block is never
   read, so it cannot cause a failure (R34).
-- **Non-streaming scope.** This slice translates one buffered text response.
-  The streaming decisions above arrive with the streaming slice; the upstream
-  adapter rejects a streaming request until then.
+- **Text-stream scope.** `translate_stream` translates the text deltas of a
+  chunked completion; tool-call streaming arrives with the tool slices.
+- **Opening the stream.** `message_start` is yielded before the first upstream
+  chunk is awaited, so the client sees the stream open as soon as the upstream
+  status is known. Its usage is zero because an OpenAI stream reports counts
+  only in its final chunk (R32).
+- **Fragment accumulation.** The text block opens on the first non-empty
+  `delta.content`, each later fragment becomes one `text_delta`, and the block
+  closes before `message_delta`. Empty role-only fragments do not open a
+  block, so a completion without text has no content block.
+- **Stream usage.** The mutable `Usage` is filled from the final chunk's
+  `usage`; at the end of the chunk iterator the estimate fills any missing
+  side and `translate_stream` sets the estimated flag. `message_delta` carries
+  those final counts, which the service logs after the stream ends (R33, R36).
+- **Wire framing stays upstream.** The `[DONE]` sentinel and the SSE line
+  framing are OpenAI wire details, so `upstream.openai` consumes them and
+  `translate_stream` receives only decoded chunk objects (ADR 0002).
