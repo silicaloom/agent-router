@@ -200,7 +200,11 @@ def _sse_event(
             raise UpstreamError(
                 502, f"provider {provider.name} sent an invalid event at {url}"
             ) from None
-        data = decoded if isinstance(decoded, dict) else {}
+        if not isinstance(decoded, dict):
+            raise UpstreamError(
+                502, f"provider {provider.name} sent an invalid event at {url}"
+            )
+        data = decoded
     _record_usage(usage, event, data)
     return SseEvent(event=event, data=data)
 

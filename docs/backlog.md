@@ -55,7 +55,7 @@ Notes:
 
 ## S02: Streaming, error mapping, and limits on the Anthropic-compatible path
 
-Status: In progress
+Status: Done
 
 Acceptance criteria:
 - `stream: true` returns a valid Anthropic SSE sequence, and the first text
@@ -79,6 +79,14 @@ Acceptance criteria:
   mapping, and e2e covers the cases above with mocks. (R36, R37, R38, R44,
   R45)
 - `make check` and `make e2e` pass locally and in CI. (R43)
+
+Notes:
+- S03: the adapter interface now requires `count_tokens`; the OpenAI-compatible
+  adapter must answer it with a local `input_tokens` estimate and no upstream
+  call (R19).
+- S04: `SseEvent`, `UpstreamStream`, `Usage`, and the `usage_estimated` log
+  field are wired through the service; set the flag when the OpenAI stream
+  path estimates tokens (R33).
 
 ## S03: Non-streaming OpenAI-compatible text and protocol preference
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import httpx
@@ -25,6 +26,17 @@ STREAM_REQUEST = {
     "stream": True,
     "messages": [{"role": "user", "content": "hello"}],
 }
+
+
+def wait_for_records(router: RouterHarness) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + 5
+    lines: list[str] = []
+    while time.monotonic() < deadline:
+        lines = router.log_path.read_text().splitlines()
+        if lines:
+            break
+        time.sleep(0.05)
+    return [json.loads(line) for line in lines]
 
 
 def test_streaming_forwards_events_before_the_upstream_finishes(
@@ -92,8 +104,8 @@ def test_a_streaming_request_is_logged_with_tokens_and_no_bodies(
         for _ in response.iter_lines():
             pass
 
+    [record] = wait_for_records(router)
     contents = router.log_path.read_text()
-    [record] = [json.loads(line) for line in contents.splitlines()]
     assert record["status"] == 200
     assert record["protocol"] == "anthropic"
     assert record["provider"] == "mock"
@@ -107,3 +119,28 @@ def test_a_streaming_request_is_logged_with_tokens_and_no_bodies(
     assert router.token not in contents
     assert router.api_key not in contents
     assert "hello" not in contents
+
+
+def test_a_disconnected_stream_still_logs_one_record(
+    router: RouterHarness,
+) -> None:
+    assert router.upstream is not None
+    with (
+        httpx.Client(timeout=10) as client,
+        client.stream(
+            "POST",
+            f"{base_url(router)}/v1/messages",
+            headers=auth_headers(router),
+            json=STREAM_REQUEST,
+        ) as response,
+    ):
+        for line in response.iter_lines():
+            if line.startswith("data:") and "hello" in line:
+                break
+
+    [record] = wait_for_records(router)
+    assert record["status"] == 200
+    assert record["protocol"] == "anthropic"
+    assert record["stream"] is True
+    assert record["input_tokens"] == 3
+    assert "duration_ms" in record

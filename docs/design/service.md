@@ -30,10 +30,12 @@ This file is not gated.
   cancelled. No whole-response buffering is allowed (R18).
 - **Logging a stream.** The handler cannot log when it returns a
   `StreamingResponse`; it would record a status and zero tokens before any
-  event was sent. Instead the handler sets a flag and the response generator
-  writes the one record in its `finally`, after the last event or after a
-  cancellation, with the accumulated usage (R36). That keeps one record per
-  request on every path.
+  event was sent. Instead `StreamResponse`, a `StreamingResponse` subclass,
+  owns the record: its `__call__` writes it in a `finally`, after the last
+  event or after a client disconnect, and explicitly closes the upstream event
+  iterator so the `httpx` connection is released either way. The usage comes
+  from the producer's accumulated holder (R36). That keeps one record per
+  request on every path, including a stream the client abandons.
 - **Startup text and shutdown.** `serve` prints the listener, the two
   `ANTHROPIC_*` assignment lines, and config/log paths, never an upstream key.
   Uvicorn handles SIGINT/SIGTERM; the CLI waits for shutdown, flushes logs, and

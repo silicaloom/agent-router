@@ -61,10 +61,17 @@ def test_upstream_status_maps_to_the_same_status_and_named_type(
     assert response.json()["type"] == "error"
     assert response.json()["error"]["type"] == error_type
 
-    [record] = [json.loads(line) for line in router.log_path.read_text().splitlines()]
+    contents = router.log_path.read_text()
+    [record] = [json.loads(line) for line in contents.splitlines()]
     assert record["status"] == status
     assert record["error"] == error_type
-    contents = router.log_path.read_text()
+    assert record["protocol"] == "anthropic"
+    assert record["provider"] == "mock"
+    assert record["upstream_model"] == "upstream-model"
+    assert record["stream"] is False
+    assert "duration_ms" in record
+    assert record["input_tokens"] is None
+    assert record["output_tokens"] is None
     assert "upstream-error-body" not in contents
     assert router.token not in contents
     assert router.api_key not in contents
@@ -86,6 +93,14 @@ def test_a_connection_failure_is_a_502_naming_the_provider_and_address(
     assert router.api_key not in message
     assert router.token not in message
 
+    [record] = [json.loads(line) for line in router.log_path.read_text().splitlines()]
+    assert record["status"] == 502
+    assert record["error"] == "api_error"
+    assert record["protocol"] == "anthropic"
+    assert record["duration_ms"] >= 0
+    assert record["input_tokens"] is None
+    assert record["output_tokens"] is None
+
 
 def test_an_upstream_timeout_is_a_504_naming_the_provider_and_address(
     router_factory: Callable[..., RouterHarness],
@@ -101,6 +116,14 @@ def test_an_upstream_timeout_is_a_504_naming_the_provider_and_address(
     assert "mock" in message
     assert upstream.base_url in message
     assert router.api_key not in message
+
+    [record] = [json.loads(line) for line in router.log_path.read_text().splitlines()]
+    assert record["status"] == 504
+    assert record["error"] == "api_error"
+    assert record["protocol"] == "anthropic"
+    assert record["duration_ms"] >= 200
+    assert record["input_tokens"] is None
+    assert record["output_tokens"] is None
 
 
 def test_a_body_over_32_mib_is_a_413(router: RouterHarness) -> None:

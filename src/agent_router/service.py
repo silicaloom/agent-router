@@ -17,7 +17,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__, adapters, errors, routing
-from .adapters import IngressAdapter, UpstreamResult, UpstreamStream
+from .adapters import IngressAdapter, SseEvent, UpstreamResult, UpstreamStream, Usage
 from .auth import authorize
 from .config import Config
 from .ingress.anthropic import AnthropicIngress
@@ -169,9 +169,13 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
 
             if isinstance(result, UpstreamStream):
                 streaming = True
-                return StreamingResponse(
-                    _encode_events(ingress, result, fields, started, logger),
-                    media_type="text/event-stream",
+                return StreamResponse(
+                    _encode_events(ingress, result, fields),
+                    events=result.events,
+                    usage=result.usage,
+                    fields=fields,
+                    started=started,
+                    logger=logger,
                 )
             if operation == COUNT_TOKENS_OPERATION:
                 return JSONResponse(ingress.encode_count_tokens(result.body))
@@ -246,6 +250,50 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
     return app
 
 
+class StreamResponse(StreamingResponse):
+    """A stream that writes the request's one log record when it ends.
+
+    The handler returns before any event is sent, so it cannot log a streamed
+    request itself. This response owns the record instead: it runs after the
+    last event and after a client disconnect, closes the upstream event
+    iterator either way, and reads the usage the producer accumulated.
+    """
+
+    def __init__(
+        self,
+        content: AsyncIterator[bytes],
+        *,
+        events: AsyncIterator[SseEvent],
+        usage: Usage,
+        fields: dict[str, Any],
+        started: float,
+        logger: RequestLog,
+    ) -> None:
+        super().__init__(content, media_type="text/event-stream")
+        self._events = events
+        self._usage = usage
+        self._fields = fields
+        self._started = started
+        self._logger = logger
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await _aclose(self._events)
+            self._fields["input_tokens"] = self._usage.input_tokens
+            self._fields["output_tokens"] = self._usage.output_tokens
+            self._fields["usage_estimated"] = self._usage.estimated
+            self._fields["duration_ms"] = _duration(self._started)
+            self._logger.record(**self._fields)
+
+
+async def _aclose(iterator: AsyncIterator[Any]) -> None:
+    close = getattr(iterator, "aclose", None)
+    if close is not None:
+        await close()
+
+
 async def _read_json(request: Request, limit: int) -> Any:
     """Read at most ``limit`` bytes and decode the JSON body."""
     declared = request.headers.get("content-length")
@@ -277,22 +325,18 @@ async def _encode_events(
     ingress: IngressAdapter,
     result: UpstreamStream,
     fields: dict[str, Any],
-    started: float,
-    logger: RequestLog,
 ) -> AsyncIterator[bytes]:
-    """Encode each upstream event as SSE and log once the stream ends."""
+    """Encode each upstream event as SSE.
+
+    A failure after the status was sent cannot be remapped; it is recorded as
+    the ``api_error`` category by ``StreamResponse`` when the response ends.
+    """
     try:
         async for event in result.events:
             yield ingress.encode_stream(event)
     except Exception:
         fields["error"] = "api_error"
         raise
-    finally:
-        fields["input_tokens"] = result.usage.input_tokens
-        fields["output_tokens"] = result.usage.output_tokens
-        fields["usage_estimated"] = result.usage.estimated
-        fields["duration_ms"] = _duration(started)
-        logger.record(**fields)
 
 
 def _register_builtins() -> None:

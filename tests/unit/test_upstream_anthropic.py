@@ -235,6 +235,33 @@ async def test_a_streaming_request_returns_events_and_usage(
     assert payload["model"] == "upstream-model"
 
 
+async def test_a_malformed_stream_event_is_a_502(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    malformed = b"event: content_block_delta\ndata: [1, 2]\n\n"
+    install_transport(
+        monkeypatch,
+        lambda request: httpx.Response(
+            200,
+            content=malformed,
+            headers={"content-type": "text/event-stream"},
+        ),
+    )
+    request = CanonicalRequest(
+        original={**BODY, "stream": True}, model="claude-sonnet-4-5", stream=True
+    )
+
+    result = await AnthropicUpstream().send(request, provider(), 10.0)
+
+    assert isinstance(result, UpstreamStream)
+    with pytest.raises(UpstreamError) as error:
+        [event async for event in result.events]
+
+    assert error.value.status == 502
+    assert "first" in error.value.message
+    assert provider().anthropic_messages_url() in error.value.message
+
+
 async def test_a_streaming_upstream_error_is_returned_for_mapping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
