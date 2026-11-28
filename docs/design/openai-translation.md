@@ -42,9 +42,9 @@ architecture. This file is not gated.
   `input` is the parsed argument JSON, in the order they arrive. Empty or
   blank arguments become an empty object, which is what a tool without
   parameters needs. Malformed or non-object argument JSON is a translation
-  error: the non-streaming request returns 502 `api_error`. S06 applies the
-  same rule to streamed fragments, emitting an Anthropic `error` event
-  instead. The error text never repeats the arguments (R37).
+  error: the non-streaming request returns 502 `api_error`, and a streamed
+  call ends its stream with an Anthropic `error` event once the fragments are
+  joined. The error text never repeats the arguments (R37).
 - **Finish reasons.** Map `stop` to `end_turn`, `length` to `max_tokens`,
   `tool_calls` to `tool_use`, and `content_filter` to `end_turn` with a logged
   warning. A missing finish reason at a clean stream end is `end_turn` (R30,
@@ -53,23 +53,33 @@ architecture. This file is not gated.
   a stable `id`/name. Allocate one Anthropic content block per tool index in
   first-appearance order, starting after any text block. Emit
   `content_block_start` on the first fragment for that index and
-  `input_json_delta` for every later argument fragment. Close each block at
-  stream end, or when a later text block forces the open tool block to close.
-  Send at least two interleaved calls correctly; if the final argument JSON is
-  invalid, emit an Anthropic `error` event rather than an empty tool input
-  (R31, R32).
-- **Text streaming.** Open a text block at index 0 on the first
-  `delta.content`; emit `text_delta` per fragment; close it before the first
-  tool block. If text resumes after tool blocks, open a new text block at the
-  next index rather than reopening a closed one (R32).
+  `input_json_delta` for every argument fragment, empty fragments excluded.
+  Tool blocks stay open together until the stream ends, so two interleaved
+  calls keep separate indices and every fragment is forwarded as it arrives;
+  closing each on the first fragment of the other index would lose the
+  interleaved arguments. Close them all in allocation order before
+  `message_delta` (R31, R32).
+- **Invalid streamed arguments.** The fragments of each tool call are joined
+  after its block closes. If the joined text is malformed JSON or not an
+  object, the stream ends with an `error` event and no `message_delta` or
+  `message_stop`, because the client cannot execute a call with invalid
+  input. Closing the blocks first keeps the event sequence well formed.
+- **Text streaming.** Open a text block on the first `delta.content`; emit
+  `text_delta` per fragment. A text fragment closes every open tool block
+  before it continues or opens a text block, because the client cannot read a
+  text and tool delta against open blocks at once. If text resumes after tool
+  blocks, open a new text block at the next index rather than reopening a
+  closed one (R32).
 - **Usage.** Map `prompt_tokens`/`completion_tokens` to
   `input_tokens`/`output_tokens`. Report usage in `message_delta` for streams.
   When the upstream omits usage, estimate with `ceil(characters / 4)` for each
   side and mark `usage_estimated` in the log (R33).
 - **Estimated characters.** The estimate sums the text characters themselves,
-  without the separators the translation inserts, and estimates each missing
-  side independently: a partial `usage` still fills the other side. The same
-  input estimate answers `count_tokens` on this protocol.
+  without the separators the translation inserts, and a streamed output
+  estimate also counts the tool-argument fragments because they are output
+  tokens too. Each missing side is estimated independently: a partial `usage`
+  still fills the other side. The same input estimate answers `count_tokens`
+  on this protocol.
 - **Response model.** A translated message reports the route's upstream model,
   matching the pass-through path where the upstream's own response body is
   returned.
@@ -79,8 +89,6 @@ architecture. This file is not gated.
   type (R35). A media block inside a `tool_result` is rejected the same way.
   `cache_control` inside a text block is never read, so it cannot cause a
   failure (R34).
-- **Text-stream scope.** `translate_stream` translates only the text deltas of
-  a chunked completion; tool-call streaming arrives with S06.
 - **Opening the stream.** `message_start` is yielded before the first upstream
   chunk is awaited, so the client sees the stream open as soon as the upstream
   status is known. Its usage is zero because an OpenAI stream reports counts
@@ -88,7 +96,10 @@ architecture. This file is not gated.
 - **Fragment accumulation.** The text block opens on the first non-empty
   `delta.content`, each later fragment becomes one `text_delta`, and the block
   closes before `message_delta`. Empty role-only fragments do not open a
-  block, so a completion without text has no content block.
+  block, so a completion without text has no content block. A tool block opens
+  on its first `delta.tool_calls` fragment with the `id` and name the
+  upstream sent there, and its `input` stays the empty object in the start
+  event; the client assembles the input from the deltas.
 - **Stream usage.** The mutable `Usage` is filled from the final chunk's
   `usage`; at the end of the chunk iterator the estimate fills any missing
   side and `translate_stream` sets the estimated flag. `message_delta` carries

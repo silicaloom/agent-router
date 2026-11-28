@@ -182,7 +182,7 @@ Notes:
 
 ## S06: Streaming tool calls and a full Claude Code session
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - Fragmented tool-call arguments stream as `content_block_start` for `tool_use`

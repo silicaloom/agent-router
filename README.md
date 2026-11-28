@@ -25,8 +25,22 @@ uv run agent-router init      # creates ~/.agent-router/ (0700) with config and 
 Edit `~/.agent-router/config.toml` to point at your providers and set the
 environment variables it references. Every route names the provider's own
 model; Claude Code's model name is never sent to the provider. An
-OpenAI-compatible-only provider looks like this, with the key read from an
+Anthropic-compatible-only provider looks like this, with the key read from an
 environment variable:
+
+```toml
+[providers.my-anthropic]
+api_key = "${MY_ANTHROPIC_API_KEY}"
+anthropic_base_url = "https://api.provider.example.com"
+
+[routes."claude-*"]
+provider = "my-anthropic"
+model = "provider-model-name"
+```
+
+An OpenAI-compatible-only provider is configured the same way with
+`openai_base_url`, and its requests and responses are translated, including
+streaming and tool calls:
 
 ```toml
 [providers.my-openai]
@@ -41,6 +55,8 @@ model = "provider-model-name"
 A provider that declares `anthropic_base_url` uses that endpoint without
 translation, even when `openai_base_url` is also present. A provider that
 declares only `openai_base_url` has its requests and responses translated.
+Both kinds can be configured in the same file, with routes choosing between
+them.
 
 ```sh
 uv run agent-router serve
@@ -54,10 +70,14 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787
 ANTHROPIC_AUTH_TOKEN=<your local token>
 ```
 
-Run Claude Code with those two variables in its environment. `GET /health`
-reports the version and loaded provider names without calling an upstream.
-Stop the service with Ctrl+C (SIGINT) or `kill` (SIGTERM); it exits 0 and
-flushes the request log.
+Run Claude Code with those two variables in its environment. `ANTHROPIC_MODEL`
+and `ANTHROPIC_SMALL_FAST_MODEL` are optional: set them to a model name that
+matches one of your routes (for example `claude-sonnet-4-5`) when Claude Code
+would otherwise request a model you have not configured. The route then sends
+the provider's own model name upstream, so the value you set is the Claude Code
+name, not the provider's. `GET /health` reports the version and loaded provider
+names without calling an upstream. Stop the service with Ctrl+C (SIGINT) or
+`kill` (SIGTERM); it exits 0 and flushes the request log.
 
 The request log is `~/.agent-router/logs/agent-router.log` (0600, directory
 0700). It records metadata only: time, request id, model, route, provider,
@@ -74,6 +94,34 @@ bodies are limited to 32 MiB (`server.max_body_bytes`); exceeding either returns
 make check   # format, lint, mypy, unit tests with 85% coverage, secret scan, docs
 make e2e     # router plus mock upstreams on loopback; no Internet, no real keys
 ```
+
+## Manual acceptance
+
+Run this checklist with a real third-party provider before a release; the
+automated suite uses mocks only. Never commit the config or token you use.
+
+With an OpenAI-compatible-only provider:
+
+- [ ] Configure it with a `${ENV_VAR}` key, serve, and point Claude Code at the
+      printed `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`.
+- [ ] Ask for a paragraph-long answer; the text arrives incrementally and the
+      final answer completes.
+- [ ] Ask Claude Code to read a file, modify it, and run the tests; the
+      streamed tool call, the tool result, and the final answer all complete,
+      and the file change is real.
+- [ ] The request log has one record per request with protocol `openai`,
+      status, route, upstream model, and token counts, and contains no message
+      bodies, system prompts, tool arguments or results, API keys, or the local
+      token.
+
+With a provider that supports both protocols:
+
+- [ ] Configure one provider with both `anthropic_base_url` and
+      `openai_base_url`, serve, and repeat the streaming answer and the file
+      read, modify, and test round trip.
+- [ ] The log records protocol `anthropic` for each request, and the provider's
+      own request log shows the Anthropic-compatible body unchanged.
+- [ ] The log still contains no keys, bodies, or tool data.
 
 ## Deployment
 
