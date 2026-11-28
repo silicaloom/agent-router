@@ -41,6 +41,14 @@ class Provider:
         """The Anthropic token-count endpoint for this provider."""
         return self._anthropic_url("/messages/count_tokens")
 
+    def openai_chat_completions_url(self) -> str:
+        """The Chat Completions endpoint for this provider."""
+        if self.openai_base_url is None:
+            raise ValueError(f"provider {self.name} has no openai_base_url")
+        if self.openai_base_url.endswith("/v1"):
+            return f"{self.openai_base_url}/chat/completions"
+        return f"{self.openai_base_url}/v1/chat/completions"
+
     def _anthropic_url(self, suffix: str) -> str:
         if self.anthropic_base_url is None:
             raise ValueError(f"provider {self.name} has no anthropic_base_url")

@@ -3,9 +3,11 @@
 Decisions inside `agent_router.translation.openai`, within the approved
 architecture. This file is not gated.
 
-- **Two views of a request.** The canonical request keeps the original
-  Anthropic JSON for the pass-through path and a normalized view for
-  translation. The translation module reads only the normalized view.
+- **One body, routing fields.** The canonical request keeps the original
+  Anthropic JSON for both paths; its added fields are routing metadata, not a
+  second copy of the content. The translation module therefore reads the
+  messages and scalar fields from the original body and builds its own OpenAI
+  shape, so the two views cannot drift.
 - **System prompt.** A string becomes one OpenAI system message. An array of
   text blocks is joined with `"\n\n"` into one system message; non-text blocks
   in `system` are unsupported and produce the same 400 as other unsupported
@@ -59,3 +61,18 @@ architecture. This file is not gated.
   `input_tokens`/`output_tokens`. Report usage in `message_delta` for streams.
   When the upstream omits usage, estimate with `ceil(characters / 4)` for each
   side and mark `usage_estimated` in the log (R33).
+- **Estimated characters.** The estimate sums the text characters themselves,
+  without the separators the translation inserts, and estimates each missing
+  side independently: a partial `usage` still fills the other side. The same
+  input estimate answers `count_tokens` on this protocol.
+- **Response model.** A translated message reports the route's upstream model,
+  matching the pass-through path where the upstream's own response body is
+  returned.
+- **Skipped blocks.** Only `text` blocks are translated for now. Non-text
+  blocks such as `tool_use`, `tool_result`, and `thinking` are skipped until
+  the tool slices add them; `image`, `document`, and `audio` are rejected with
+  400 naming the type (R35). `cache_control` inside a text block is never
+  read, so it cannot cause a failure (R34).
+- **Non-streaming scope.** This slice translates one buffered text response.
+  The streaming decisions above arrive with the streaming slice; the upstream
+  adapter rejects a streaming request until then.

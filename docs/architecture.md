@@ -26,10 +26,12 @@ request through the OpenAI translation on the way out and the response or
 stream back through it on the way in. One request logger records metadata only,
 through a redactor shared by the log file, stdout, stderr, and error bodies.
 
-The canonical request keeps the original Anthropic JSON alongside a
-normalized view. The Anthropic-compatible path forwards the original JSON
-unchanged; the OpenAI-compatible path is driven by the normalized view. This
-keeps pass-through fidelity and translation in one internal model.
+The canonical request keeps the original Anthropic JSON plus the routing fields
+the service needs: the client model name, the streaming flag, the selected
+protocol headers, and the routed upstream model. The Anthropic-compatible path
+forwards the original JSON unchanged; the OpenAI-compatible path translates its
+messages and scalar fields. This keeps pass-through fidelity and translation in
+one internal model.
 
 ## Stack
 

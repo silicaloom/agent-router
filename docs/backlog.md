@@ -90,7 +90,7 @@ Notes:
 
 ## S03: Non-streaming OpenAI-compatible text and protocol preference
 
-Status: Todo
+Status: Done
 
 Acceptance criteria:
 - An OpenAI-only provider is selected and the request goes to
@@ -115,6 +115,14 @@ Acceptance criteria:
   OpenAI-only mock. (R36, R37, R38, R44, R45)
 - README shows an OpenAI-only provider configured with a `${ENV_VAR}` key;
   `make check` and `make e2e` pass. (R46, R43)
+
+Notes:
+- S04: the OpenAI adapter rejects `stream: true` with 400; replace that guard
+  with an `UpstreamStream`, translate the deltas, and mark `usage_estimated`
+  when the stream omits usage.
+- S05: `translation.openai` translates only text blocks and drops `tools` and
+  `tool_choice`; add the tool mappings in the request and both response
+  directions there.
 
 ## S04: Streaming OpenAI-compatible text
 
