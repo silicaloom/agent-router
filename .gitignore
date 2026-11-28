@@ -1,0 +1,10 @@
+# Local secrets and runtime state — never commit these.
+.env
+.env.*
+config.toml
+.agent-router/
+token
+*.log
+
+# OS and editor noise
+.DS_Store
