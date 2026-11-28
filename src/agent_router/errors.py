@@ -11,6 +11,10 @@ class RequestValidationError(Exception):
     """A client request cannot be parsed or is invalid."""
 
 
+class RequestTooLarge(Exception):
+    """A client request body exceeds the configured limit."""
+
+
 class UpstreamError(Exception):
     """An upstream call failed before a response could be used."""
 

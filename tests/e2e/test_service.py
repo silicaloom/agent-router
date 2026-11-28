@@ -10,7 +10,14 @@ from .conftest import MESSAGE, RouterHarness
 REQUEST_BODY = {
     "model": "claude-sonnet-4-5",
     "max_tokens": 64,
-    "system": [{"type": "text", "text": "secret instructions"}],
+    "system": [
+        {
+            "type": "text",
+            "text": "secret instructions",
+            "cache_control": {"type": "ephemeral"},
+        }
+    ],
+    "thinking": {"type": "enabled", "budget_tokens": 1024},
     "messages": [{"role": "user", "content": "hello"}],
     "tools": [
         {
@@ -75,6 +82,8 @@ def test_a_non_streaming_message_round_trips_and_replaces_the_model(
     recorded = router.upstream.recorder.requests[0]
     assert recorded.body["model"] == "upstream-model"
     assert recorded.body["system"] == REQUEST_BODY["system"]
+    assert recorded.body["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert recorded.body["thinking"] == REQUEST_BODY["thinking"]
     assert recorded.body["tools"] == REQUEST_BODY["tools"]
     assert recorded.body["messages"] == REQUEST_BODY["messages"]
     assert recorded.headers["x-api-key"] == router.api_key

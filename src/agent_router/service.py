@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import time
+from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
 
@@ -10,11 +12,12 @@ from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__, adapters, errors, routing
+from .adapters import IngressAdapter, UpstreamResult, UpstreamStream
 from .auth import authorize
 from .config import Config
 from .ingress.anthropic import AnthropicIngress
@@ -24,7 +27,8 @@ from .upstream.anthropic import AnthropicUpstream
 App = Starlette
 
 INGRESS_PROTOCOL = "anthropic"
-UPSTREAM_TIMEOUT = 120.0
+MESSAGES_OPERATION = "messages"
+COUNT_TOKENS_OPERATION = "count_tokens"
 
 
 class AuthMiddleware:
@@ -48,9 +52,16 @@ class AuthMiddleware:
         self.logger.record(
             request_id=str(uuid4()),
             model=None,
+            route=None,
             provider=None,
             protocol=None,
+            upstream_model=None,
             status=401,
+            stream=None,
+            input_tokens=None,
+            output_tokens=None,
+            usage_estimated=False,
+            error="authentication_error",
             duration_ms=_duration(started),
         )
         response = errors.error_response(
@@ -75,28 +86,40 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
         logger.record(
             request_id=str(uuid4()),
             model=None,
+            route=None,
             provider=None,
             protocol=None,
+            upstream_model=None,
             status=200,
+            stream=None,
+            input_tokens=None,
+            output_tokens=None,
+            usage_estimated=False,
+            error=None,
             duration_ms=_duration(started),
         )
         return response
 
-    async def messages(request: Request) -> Response:
+    async def proxy(request: Request, operation: str) -> Response:
         request_id = str(uuid4())
         started = time.perf_counter()
         fields: dict[str, Any] = {
             "request_id": request_id,
             "model": None,
+            "route": None,
             "provider": None,
             "protocol": None,
+            "upstream_model": None,
             "status": 500,
+            "stream": None,
+            "input_tokens": None,
+            "output_tokens": None,
+            "usage_estimated": False,
+            "error": None,
         }
+        streaming = False
         try:
-            try:
-                body: Any = await request.json()
-            except ValueError:
-                raise errors.RequestValidationError("invalid JSON body") from None
+            body = await _read_json(request, config.max_body_bytes)
             if not isinstance(body, dict):
                 raise errors.RequestValidationError(
                     "request body must be a JSON object"
@@ -105,60 +128,109 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
             ingress = adapters.get_ingress(INGRESS_PROTOCOL)
             canonical = ingress.parse(body, request.headers)
             fields["model"] = canonical.model
+            fields["stream"] = canonical.stream
 
             try:
                 route = routing.resolve(config, canonical.model)
             except routing.RouteNotFound as error:
                 raise errors.RequestValidationError(str(error)) from None
 
+            fields["route"] = route.pattern
             fields["provider"] = route.provider
+            fields["upstream_model"] = route.model
             provider = config.providers[route.provider]
             protocol = adapters.select_upstream(provider)
             fields["protocol"] = protocol
             upstream = adapters.get_upstream(protocol)
 
             canonical = canonical.with_upstream_model(route.model)
-            result = await upstream.send(canonical, provider, UPSTREAM_TIMEOUT)
+            result: UpstreamResult | UpstreamStream
+            if operation == COUNT_TOKENS_OPERATION:
+                result = await upstream.count_tokens(
+                    canonical, provider, config.timeout_seconds
+                )
+            else:
+                result = await upstream.send(
+                    canonical, provider, config.timeout_seconds
+                )
             fields["status"] = result.status
             if result.status >= 400:
+                error_type = errors.map_upstream(result.status)
+                fields["error"] = error_type
                 return errors.error_response(
                     result.status,
-                    errors.map_upstream(result.status),
+                    error_type,
                     f"upstream provider {provider.name} returned status"
                     f" {result.status}",
                 )
+            fields["input_tokens"] = result.usage.input_tokens
+            fields["output_tokens"] = result.usage.output_tokens
+            fields["usage_estimated"] = result.usage.estimated
+
+            if isinstance(result, UpstreamStream):
+                streaming = True
+                return StreamingResponse(
+                    _encode_events(ingress, result, fields, started, logger),
+                    media_type="text/event-stream",
+                )
+            if operation == COUNT_TOKENS_OPERATION:
+                return JSONResponse(ingress.encode_count_tokens(result.body))
             return JSONResponse(ingress.encode_message(result.body))
+        except errors.RequestTooLarge:
+            fields["status"] = 413
+            fields["error"] = "invalid_request_error"
+            return errors.error_response(
+                413, "invalid_request_error", "request body is too large"
+            )
         except errors.RequestValidationError as error:
             fields["status"] = 400
+            fields["error"] = "invalid_request_error"
             return errors.error_response(400, "invalid_request_error", str(error))
         except errors.UpstreamError as error:
             fields["status"] = error.status
+            fields["error"] = errors.map_upstream(error.status)
             return errors.error_response(
                 error.status, errors.map_upstream(error.status), error.message
             )
         except adapters.UnknownProtocol as error:
             fields["status"] = 500
+            fields["error"] = "api_error"
             return errors.error_response(500, "api_error", str(error))
         except Exception:
             fields["status"] = 500
+            fields["error"] = "api_error"
             return errors.error_response(500, "api_error", "internal server error")
         finally:
-            fields["duration_ms"] = _duration(started)
-            logger.record(**fields)
+            if not streaming:
+                fields["duration_ms"] = _duration(started)
+                logger.record(**fields)
+
+    async def messages(request: Request) -> Response:
+        return await proxy(request, MESSAGES_OPERATION)
+
+    async def count_tokens(request: Request) -> Response:
+        return await proxy(request, COUNT_TOKENS_OPERATION)
 
     async def http_error(request: Request, error: Exception) -> Response:
         started = time.perf_counter()
         assert isinstance(error, HTTPException)
+        error_type = (
+            "not_found_error" if error.status_code == 404 else "invalid_request_error"
+        )
         logger.record(
             request_id=str(uuid4()),
             model=None,
+            route=None,
             provider=None,
             protocol=None,
+            upstream_model=None,
             status=error.status_code,
+            stream=None,
+            input_tokens=None,
+            output_tokens=None,
+            usage_estimated=False,
+            error=error_type,
             duration_ms=_duration(started),
-        )
-        error_type = (
-            "not_found_error" if error.status_code == 404 else "invalid_request_error"
         )
         return errors.error_response(error.status_code, error_type, str(error.detail))
 
@@ -166,11 +238,61 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/v1/messages", messages, methods=["POST"]),
+            Route("/v1/messages/count_tokens", count_tokens, methods=["POST"]),
         ],
         exception_handlers={HTTPException: http_error},
     )
     app.add_middleware(AuthMiddleware, token=token, logger=logger)
     return app
+
+
+async def _read_json(request: Request, limit: int) -> Any:
+    """Read at most ``limit`` bytes and decode the JSON body."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            length = int(declared)
+        except ValueError:
+            raise errors.RequestValidationError(
+                "invalid Content-Length header"
+            ) from None
+        if length < 0:
+            raise errors.RequestValidationError("invalid Content-Length header")
+        if length > limit:
+            raise errors.RequestTooLarge
+
+    received = bytearray()
+    async for chunk in request.stream():
+        received.extend(chunk)
+        if len(received) > limit:
+            raise errors.RequestTooLarge
+
+    try:
+        return json.loads(bytes(received))
+    except ValueError:
+        raise errors.RequestValidationError("invalid JSON body") from None
+
+
+async def _encode_events(
+    ingress: IngressAdapter,
+    result: UpstreamStream,
+    fields: dict[str, Any],
+    started: float,
+    logger: RequestLog,
+) -> AsyncIterator[bytes]:
+    """Encode each upstream event as SSE and log once the stream ends."""
+    try:
+        async for event in result.events:
+            yield ingress.encode_stream(event)
+    except Exception:
+        fields["error"] = "api_error"
+        raise
+    finally:
+        fields["input_tokens"] = result.usage.input_tokens
+        fields["output_tokens"] = result.usage.output_tokens
+        fields["usage_estimated"] = result.usage.estimated
+        fields["duration_ms"] = _duration(started)
+        logger.record(**fields)
 
 
 def _register_builtins() -> None:

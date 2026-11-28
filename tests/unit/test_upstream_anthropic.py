@@ -7,11 +7,30 @@ import httpx
 import pytest
 
 from agent_router import config
-from agent_router.adapters import CanonicalRequest
+from agent_router.adapters import (
+    CanonicalRequest,
+    SseEvent,
+    UpstreamResult,
+    UpstreamStream,
+)
 from agent_router.errors import UpstreamError
 from agent_router.upstream.anthropic import AnthropicUpstream
 
 MESSAGE = {"id": "msg_1", "type": "message", "content": []}
+SSE_BODY = (
+    b"event: message_start\n"
+    b'data: {"type":"message_start","message":{"usage":{"input_tokens":3}}}\n'
+    b"\n"
+    b"event: content_block_delta\n"
+    b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n'
+    b"\n"
+    b"event: message_delta\n"
+    b'data: {"type":"message_delta","usage":{"output_tokens":2}}\n'
+    b"\n"
+    b"event: message_stop\n"
+    b'data: {"type":"message_stop"}\n'
+    b"\n"
+)
 BODY = {
     "model": "claude-sonnet-4-5",
     "max_tokens": 16,
@@ -148,6 +167,7 @@ async def test_a_timeout_is_a_504(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert error.value.status == 504
     assert "first" in error.value.message
+    assert provider().anthropic_messages_url() in error.value.message
 
 
 async def test_a_connection_failure_is_a_502(
@@ -167,6 +187,96 @@ async def test_a_connection_failure_is_a_502(
 
     assert error.value.status == 502
     assert "first" in error.value.message
+    assert provider().anthropic_messages_url() in error.value.message
+
+
+async def test_a_streaming_request_returns_events_and_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            content=SSE_BODY,
+            headers={"content-type": "text/event-stream"},
+        )
+
+    install_transport(monkeypatch, handler)
+    request = CanonicalRequest(
+        original={**BODY, "stream": True},
+        model="claude-sonnet-4-5",
+        stream=True,
+    ).with_upstream_model("upstream-model")
+
+    result = await AnthropicUpstream().send(request, provider(), 10.0)
+
+    assert isinstance(result, UpstreamStream)
+    assert result.status == 200
+    events = [event async for event in result.events]
+    assert [event.event for event in events] == [
+        "message_start",
+        "content_block_delta",
+        "message_delta",
+        "message_stop",
+    ]
+    assert events[1] == SseEvent(
+        event="content_block_delta",
+        data={
+            "type": "content_block_delta",
+            "delta": {"type": "text_delta", "text": "hi"},
+        },
+    )
+    assert result.usage.input_tokens == 3
+    assert result.usage.output_tokens == 2
+    payload = json.loads(seen[0].content)
+    assert payload["stream"] is True
+    assert payload["model"] == "upstream-model"
+
+
+async def test_a_streaming_upstream_error_is_returned_for_mapping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_transport(
+        monkeypatch,
+        lambda request: httpx.Response(429, json={"error": "slow down"}),
+    )
+    request = CanonicalRequest(
+        original={**BODY, "stream": True}, model="claude-sonnet-4-5", stream=True
+    )
+
+    result = await AnthropicUpstream().send(request, provider(), 10.0)
+
+    assert isinstance(result, UpstreamResult)
+    assert result.status == 429
+    assert result.body == {"error": "slow down"}
+
+
+async def test_count_tokens_posts_to_the_count_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"input_tokens": 42})
+
+    install_transport(monkeypatch, handler)
+    request = CanonicalRequest(
+        original=BODY,
+        model="claude-sonnet-4-5",
+        headers={"anthropic-beta": "token-counting-2024-11-01"},
+    ).with_upstream_model("upstream-model")
+
+    result = await AnthropicUpstream().count_tokens(request, provider(), 10.0)
+
+    assert str(seen[0].url) == "https://upstream.example.com/v1/messages/count_tokens"
+    assert json.loads(seen[0].content)["model"] == "upstream-model"
+    assert seen[0].headers["anthropic-beta"] == "token-counting-2024-11-01"
+    assert result.status == 200
+    assert result.body == {"input_tokens": 42}
+    assert result.usage.input_tokens == 42
 
 
 async def test_invalid_json_is_a_502(monkeypatch: pytest.MonkeyPatch) -> None:

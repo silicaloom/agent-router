@@ -35,11 +35,18 @@ class Provider:
 
     def anthropic_messages_url(self) -> str:
         """The Anthropic Messages endpoint for this provider."""
+        return self._anthropic_url("/messages")
+
+    def anthropic_count_tokens_url(self) -> str:
+        """The Anthropic token-count endpoint for this provider."""
+        return self._anthropic_url("/messages/count_tokens")
+
+    def _anthropic_url(self, suffix: str) -> str:
         if self.anthropic_base_url is None:
             raise ValueError(f"provider {self.name} has no anthropic_base_url")
         if self.anthropic_base_url.endswith("/v1"):
-            return f"{self.anthropic_base_url}/messages"
-        return f"{self.anthropic_base_url}/v1/messages"
+            return f"{self.anthropic_base_url}{suffix}"
+        return f"{self.anthropic_base_url}/v1{suffix}"
 
 
 @dataclass(frozen=True)
@@ -69,6 +76,8 @@ class Config:
     providers: dict[str, Provider]
     routes: dict[str, Route]
     logging: LoggingConfig
+    timeout_seconds: float = 120.0
+    max_body_bytes: int = 32 * 1024 * 1024
 
 
 def load(path: Path) -> Config:
@@ -88,7 +97,7 @@ def load(path: Path) -> Config:
         if required not in data:
             raise ConfigError(f"{path}:{required}: required table is missing")
 
-    host, port = _server(data["server"], path)
+    host, port, timeout_seconds, max_body_bytes = _server(data["server"], path)
     providers = _providers(data["providers"], path)
     routes = _routes(data["routes"], providers, path)
     logging = _logging(data.get("logging", {}), path)
@@ -99,6 +108,8 @@ def load(path: Path) -> Config:
         providers=providers,
         routes=routes,
         logging=logging,
+        timeout_seconds=timeout_seconds,
+        max_body_bytes=max_body_bytes,
     )
 
 
@@ -114,9 +125,11 @@ def _require_private_config(path: Path) -> None:
         )
 
 
-def _server(value: Any, path: Path) -> tuple[str, int]:
+def _server(value: Any, path: Path) -> tuple[str, int, float, int]:
     server = _table(value, "server", path)
-    _reject_unknown(server, {"host", "port"}, path, "server")
+    _reject_unknown(
+        server, {"host", "port", "timeout_seconds", "max_body_bytes"}, path, "server"
+    )
 
     host = server.get("host", "127.0.0.1")
     if not isinstance(host, str):
@@ -134,7 +147,20 @@ def _server(value: Any, path: Path) -> tuple[str, int]:
         raise ConfigError(f"{path}:server.port: expected an integer")
     if not 1 <= port <= 65535:
         raise ConfigError(f"{path}:server.port: must be between 1 and 65535")
-    return host, port
+
+    timeout = server.get("timeout_seconds", 120.0)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ConfigError(f"{path}:server.timeout_seconds: expected a number")
+    if timeout <= 0:
+        raise ConfigError(f"{path}:server.timeout_seconds: must be greater than zero")
+
+    max_body = server.get("max_body_bytes", 32 * 1024 * 1024)
+    if isinstance(max_body, bool) or not isinstance(max_body, int):
+        raise ConfigError(f"{path}:server.max_body_bytes: expected an integer")
+    if max_body <= 0:
+        raise ConfigError(f"{path}:server.max_body_bytes: must be greater than zero")
+
+    return host, port, float(timeout), max_body
 
 
 def _providers(value: Any, path: Path) -> dict[str, Provider]:

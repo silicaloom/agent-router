@@ -34,6 +34,10 @@ SAMPLE_CONFIG = """\
 [server]
 host = "127.0.0.1"
 port = 8787
+# Upstream timeout in seconds; a longer request returns 504.
+# timeout_seconds = 120
+# Request-body limit in bytes; a larger body returns 413 (32 MiB default).
+# max_body_bytes = 33554432
 
 [logging]
 level = "info"

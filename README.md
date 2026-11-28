@@ -44,9 +44,13 @@ Stop the service with Ctrl+C (SIGINT) or `kill` (SIGTERM); it exits 0 and
 flushes the request log.
 
 The request log is `~/.agent-router/logs/agent-router.log` (0600, directory
-0700). It records metadata only: time, request id, model, provider, protocol,
-status, and duration. Message bodies, tool data, and credentials never appear
-in it, and the same redactor applies to printed errors.
+0700). It records metadata only: time, request id, model, route, provider,
+protocol, upstream model, streaming flag, status, duration, input/output
+tokens, and the error category. Message bodies, tool data, and credentials
+never appear in it, and the same redactor applies to printed errors. The
+upstream timeout defaults to 120 seconds (`server.timeout_seconds`) and request
+bodies are limited to 32 MiB (`server.max_body_bytes`); exceeding either returns
+504 or 413 in the Anthropic error envelope.
 
 ## Test
 

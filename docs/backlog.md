@@ -55,7 +55,7 @@ Notes:
 
 ## S02: Streaming, error mapping, and limits on the Anthropic-compatible path
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - `stream: true` returns a valid Anthropic SSE sequence, and the first text
