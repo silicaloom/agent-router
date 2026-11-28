@@ -29,6 +29,13 @@ def test_error_response_redacts_the_message() -> None:
     assert "[REDACTED]" in message
 
 
+@pytest.mark.parametrize("message", [42, None, "", " \n\t"])
+def test_upstream_message_is_none_when_the_message_is_unusable(
+    message: object,
+) -> None:
+    assert errors.upstream_message({"error": {"message": message}}) is None
+
+
 @pytest.mark.parametrize(
     ("status", "error_type"),
     [

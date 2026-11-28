@@ -22,10 +22,13 @@ architecture. This file is not gated.
   protocol failure and raises `UpstreamError` naming the provider and address.
   The partial response cannot be remapped to a status, so the connection ends
   and the service logs the failure category (R28).
-- **Upstream error message.** A non-2xx body is decoded and, when it has a
-  string `error.message`, `errors.upstream_message` carries that value on
-  `UpstreamResult.error_message` for the service; the rest of the body is
-  ignored. Redaction and the client message stay with the service (R27, R48).
+- **Upstream error message.** A non-2xx body is decoded by the shared
+  `upstream.error_result` into an `UpstreamResult`; when the body has a string
+  `error.message`, `errors.upstream_message` carries that value on
+  `error_message` for the service, and the rest of the body is ignored. Both
+  protocol adapters share that wrapper, so the result shape and the extraction
+  rule change in one place. Redaction and the client message stay with the
+  service (R27, R48).
 - **Token count.** `count_tokens` posts the same pass-through body to
   `<anthropic_base_url>/v1/messages/count_tokens` through the same helper as
   Messages, so timeout and connection failures have the same 504/502 mapping

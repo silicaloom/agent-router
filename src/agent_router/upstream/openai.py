@@ -17,7 +17,7 @@ from ..adapters import (
     Usage,
 )
 from ..config import Provider
-from ..errors import UpstreamError, upstream_message
+from ..errors import UpstreamError
 from ..translation.openai import (
     estimate_input_tokens,
     response_usage,
@@ -25,6 +25,7 @@ from ..translation.openai import (
     to_openai_request,
     translate_stream,
 )
+from . import error_result
 
 
 class OpenAIUpstream:
@@ -49,7 +50,7 @@ class OpenAIUpstream:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(url, json=payload, headers=headers)
                 if not response.is_success:
-                    return _error_result(response)
+                    return error_result(response)
                 body = _decode_success(response, provider, url)
         except httpx.TimeoutException:
             raise UpstreamError(
@@ -107,7 +108,7 @@ async def _post_stream(
     if not response.is_success:
         try:
             await response.aread()
-            result = _error_result(response)
+            result = error_result(response)
         except httpx.TimeoutException:
             raise UpstreamError(
                 504, f"provider {provider.name} timed out at {url}"
@@ -234,21 +235,3 @@ def _decode_success(
             502, f"provider {provider.name} returned a non-object JSON body at {url}"
         ) from None
     return body
-
-
-def _error_result(response: httpx.Response) -> UpstreamResult:
-    """Keep only the decoded error body and its message; the rest is dropped."""
-    body = _decode_error(response)
-    return UpstreamResult(
-        status=response.status_code,
-        body=body,
-        error_message=upstream_message(body),
-    )
-
-
-def _decode_error(response: httpx.Response) -> dict[str, Any]:
-    try:
-        body = response.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}

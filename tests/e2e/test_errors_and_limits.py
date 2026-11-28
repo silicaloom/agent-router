@@ -309,6 +309,35 @@ def test_a_credential_in_the_upstream_message_is_redacted_in_both_places(
     assert "EXAMPLEredaction" not in contents
 
 
+@PROTOCOLS
+def test_the_response_and_the_log_show_the_same_redacted_message(
+    router_factory: Callable[..., RouterHarness], protocol: str
+) -> None:
+    # The header form is redacted by the service before it builds the message
+    # and the whole message is redacted again by error_response; the log field
+    # must still equal what the client sees. EXAMPLE marks the placeholder for
+    # the repository secret scan.
+    secret = "sk-ant-api03-EXAMPLEtwice"
+    router = error_router(
+        router_factory,
+        protocol,
+        status=401,
+        error_body={"error": {"message": f"bad key Authorization: Bearer {secret}"}},
+    )
+
+    response = post_message(router, REQUEST_BODY)
+
+    message = response.json()["error"]["message"]
+    assert "[REDACTED]" in message
+    assert "EXAMPLEtwice" not in message
+
+    contents = router.log_path.read_text()
+    [record] = [json.loads(line) for line in contents.splitlines()]
+    assert record["upstream_message"] == "bad key Authorization: [REDACTED]"
+    assert message.endswith(f": {record['upstream_message']}")
+    assert "EXAMPLEtwice" not in contents
+
+
 @pytest.mark.parametrize(
     ("error_body", "error_content"),
     [

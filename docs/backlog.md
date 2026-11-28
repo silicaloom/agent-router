@@ -248,7 +248,7 @@ Notes:
 
 ## S09: Upstream error messages in the response and the log
 
-Status: In progress
+Status: Done
 
 Acceptance criteria:
 - An upstream 401, 403, 404, 429, or 5xx whose body has a string
