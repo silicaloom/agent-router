@@ -1,8 +1,11 @@
 # agent-router
 
-为 Claude Code 提供 Anthropic 兼容的本地 API 路由：按配置把请求转发到官方
-Anthropic Messages API 或第三方 OpenAI-compatible 上游，并完成流式、工具调用与
-系统提示的协议转换。API key 只从受保护的配置文件或环境变量读取，仓库中不含任何
-真实密钥。
+A local API router for coding agents. The first version lets Claude Code use
+third-party providers that expose an Anthropic-compatible or an
+OpenAI-compatible API: when both are available, requests take the
+Anthropic-compatible path unchanged; when only OpenAI-compatible is available,
+agent-router translates streaming, tool calls, and system prompts. API keys are
+read only from a protected config file or environment variables, and the
+repository contains no real secrets.
 
-需求文档：[docs/requirements.md](docs/requirements.md)
+Requirements: [docs/requirements.md](docs/requirements.md)
