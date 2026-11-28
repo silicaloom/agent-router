@@ -211,7 +211,7 @@ Notes:
 
 ## S07: Adapter seams for future protocols and agents
 
-Status: In progress
+Status: Done
 
 Acceptance criteria:
 - The ingress and upstream adapter interfaces are documented and registered

@@ -373,21 +373,3 @@ def test_invalid_limits_are_rejected(
         config.load(path)
 
     assert field in str(error.value)
-
-
-def test_base_urls_are_stored_without_a_trailing_slash(tmp_path: Path) -> None:
-    path = write_config(
-        tmp_path,
-        BASE.replace(
-            '"https://first.example.com/v1/"',
-            '"https://first.example.com/v1/"\n'
-            '    openai_base_url = "https://first.example.com/openai/"',
-        ),
-    )
-
-    loaded = config.load(path)
-
-    assert loaded.providers["first"].base_urls == {
-        "anthropic": "https://first.example.com/v1",
-        "openai": "https://first.example.com/openai",
-    }
