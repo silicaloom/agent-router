@@ -182,7 +182,7 @@ Notes:
 
 ## S06: Streaming tool calls and a full Claude Code session
 
-Status: Todo
+Status: Done
 
 Acceptance criteria:
 - Fragmented tool-call arguments stream as `content_block_start` for `tool_use`
@@ -200,6 +200,14 @@ Acceptance criteria:
   manual acceptance checklist for a real third-party provider. (R46, R47)
 - Logs stay redacted, e2e covers the session, and `make check` and `make e2e`
   pass locally and in CI. (R36, R37, R38, R43, R44, R45)
+
+Notes:
+- S07: configured protocol names are still not validated at startup (carried
+  from S01); add that validation with the field path. The e2e harness builds
+  one provider per router, so the test with two providers in one configuration
+  is S07's. Streaming tool translation owns its content-block allocation
+  inside `translation.openai`; keep the service unaware of event payloads when
+  documenting the adapter seam.
 
 ## S07: Adapter seams for future protocols and agents
 
