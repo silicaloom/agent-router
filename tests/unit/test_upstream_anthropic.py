@@ -135,6 +135,27 @@ async def test_a_non_success_status_is_returned_for_mapping(
 
     assert result.status == 429
     assert result.body == {"error": "slow down"}
+    assert result.error_message is None
+
+
+async def test_an_error_body_message_is_carried_on_the_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_transport(
+        monkeypatch,
+        lambda request: httpx.Response(
+            401, json={"error": {"message": "invalid api key"}}
+        ),
+    )
+
+    result = await AnthropicUpstream().send(
+        CanonicalRequest(original=BODY, model="claude-sonnet-4-5"),
+        provider(),
+        10.0,
+    )
+
+    assert result.status == 401
+    assert result.error_message == "invalid api key"
 
 
 async def test_a_non_json_error_body_becomes_an_empty_object(
@@ -153,6 +174,7 @@ async def test_a_non_json_error_body_becomes_an_empty_object(
 
     assert result.status == 500
     assert result.body == {}
+    assert result.error_message is None
 
 
 async def test_a_timeout_is_a_504(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -270,7 +292,7 @@ async def test_a_streaming_upstream_error_is_returned_for_mapping(
 ) -> None:
     install_transport(
         monkeypatch,
-        lambda request: httpx.Response(429, json={"error": "slow down"}),
+        lambda request: httpx.Response(429, json={"error": {"message": "slow down"}}),
     )
     request = CanonicalRequest(
         original={**BODY, "stream": True}, model="claude-sonnet-4-5", stream=True
@@ -280,7 +302,8 @@ async def test_a_streaming_upstream_error_is_returned_for_mapping(
 
     assert isinstance(result, UpstreamResult)
     assert result.status == 429
-    assert result.body == {"error": "slow down"}
+    assert result.body == {"error": {"message": "slow down"}}
+    assert result.error_message == "slow down"
 
 
 async def test_count_tokens_posts_to_the_count_endpoint(

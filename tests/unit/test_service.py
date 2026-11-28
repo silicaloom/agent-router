@@ -383,7 +383,11 @@ async def test_upstream_errors_keep_the_status_and_map_the_type(
 ) -> None:
     harness = make_app(
         tmp_path,
-        result=UpstreamResult(status=429, body={"error": "slow down"}),
+        result=UpstreamResult(
+            status=429,
+            body={},
+            error_message="quota exceeded for this account",
+        ),
     )
 
     response = await call(
@@ -396,6 +400,13 @@ async def test_upstream_errors_keep_the_status_and_map_the_type(
 
     assert response.status_code == 429
     assert response.json()["error"]["type"] == "rate_limit_error"
+    message = response.json()["error"]["message"]
+    assert "first" in message
+    assert "429" in message
+    assert "quota exceeded for this account" in message
+    [record] = log_records(harness)
+    assert record["error"] == "rate_limit_error"
+    assert record["upstream_message"] == "quota exceeded for this account"
 
 
 async def test_requests_and_errors_are_logged_without_secrets(tmp_path: Path) -> None:
@@ -600,9 +611,13 @@ async def test_upstream_status_maps_to_the_same_status_and_type(
 
     assert response.status_code == status
     assert response.json()["error"]["type"] == error_type
+    assert response.json()["error"]["message"] == (
+        f"upstream provider first returned status {status}"
+    )
     [record] = log_records(harness)
     assert record["status"] == status
     assert record["error"] == error_type
+    assert record["upstream_message"] is None
 
 
 async def test_an_upstream_adapter_registered_by_name_is_used(

@@ -34,10 +34,12 @@ architecture. This file is not gated.
 - **Token count.** `count_tokens` answers with the local estimate from
   `translation.openai` and makes no HTTP call, because an OpenAI-compatible
   upstream has no token-count endpoint (R19).
-- **Upstream error message.** A non-2xx body is decoded and, when it has a
-  string `error.message`, that value is carried on `UpstreamResult`; the rest
-  of the body is ignored. Redaction and the client message stay with the
-  service (R27, R48).
+- **Upstream error message.** A non-2xx body is decoded by the shared
+  `upstream.error_result` into an `UpstreamResult`; when the body has a string
+  `error.message`, `errors.upstream_message` carries that value on
+  `error_message`, and the rest of the body is ignored. Both protocol adapters
+  share that wrapper, so the result shape and the extraction rule change in one
+  place. Redaction and the client message stay with the service (R27, R48).
 - **Failures.** A non-2xx status is decoded and returned for the service to
   map; invalid success JSON or an invalid stream frame is a 502; timeout and
   connection failures on either path are the same 504/502 errors as the

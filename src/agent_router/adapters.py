@@ -56,11 +56,17 @@ class SseEvent:
 
 @dataclass(frozen=True)
 class UpstreamResult:
-    """A decoded upstream response, before the ingress encodes it."""
+    """A decoded upstream response, before the ingress encodes it.
+
+    ``error_message`` is the string ``error.message`` of a non-2xx body, the
+    only part of that body the service may use; it is ``None`` on success and
+    when the body has no such message (R48).
+    """
 
     status: int
     body: dict[str, Any]
     usage: Usage = field(default_factory=Usage)
+    error_message: str | None = None
 
 
 @dataclass(frozen=True)

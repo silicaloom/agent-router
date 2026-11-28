@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from starlette.responses import JSONResponse
 
 from .logging import redact
@@ -33,6 +36,22 @@ def error_response(status: int, error_type: str, message: str) -> JSONResponse:
         },
         status_code=status,
     )
+
+
+def upstream_message(body: Mapping[str, Any]) -> str | None:
+    """Return an upstream error body's string ``error.message``, if it has one.
+
+    Only this field may leave the upstream adapter: the rest of the body is
+    never returned or logged (R48). A missing, non-string, or blank message
+    yields ``None`` so the caller keeps the generic provider-and-status text.
+    """
+    error = body.get("error")
+    if not isinstance(error, Mapping):
+        return None
+    message = error.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return message
 
 
 def map_upstream(status: int) -> str:

@@ -67,7 +67,7 @@ through the interface only.
 | `upstream.anthropic` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream`, `count_tokens(...) -> UpstreamResult` | URL and auth-header assembly, transparent forwarding, SSE parsing and usage collection, streamed response passing, and upstream error message extraction |
 | `upstream.openai` | `send(request, provider, timeout) -> UpstreamResult \| UpstreamStream` | Chat Completions URL and auth, upstream SSE parsing, upstream error message extraction, calls into `translation.openai` for buffered and streamed responses |
 | `service` | `create_app(config, token, logger) -> ASGI app` | Authentication order, body limit, request lifecycle, error rendering with the upstream error message, cancellation, logging middleware |
-| `errors` | `error_response(status, type, message)`, `map_upstream(status)` | Anthropic error envelope, redacted messages, and status-to-error-type mapping |
+| `errors` | `error_response(status, type, message)`, `map_upstream(status)`, `upstream_message(body)` | Anthropic error envelope, redacted messages, status-to-error-type mapping, and extraction of the only upstream error field the service may use |
 | `logging` | `RequestLog.record(...)`, `redact(text) -> str` | JSONL sink, file and directory modes, credential redaction, and the upstream error message field |
 
 Protocol-specific knowledge lives only in `ingress.anthropic`,

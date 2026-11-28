@@ -21,7 +21,7 @@ from .adapters import IngressAdapter, SseEvent, UpstreamResult, UpstreamStream, 
 from .auth import authorize
 from .config import Config
 from .ingress.anthropic import AnthropicIngress
-from .logging import RequestLog
+from .logging import RequestLog, redact
 from .upstream.anthropic import AnthropicUpstream
 from .upstream.openai import OpenAIUpstream
 
@@ -30,6 +30,7 @@ App = Starlette
 INGRESS_PROTOCOL = "anthropic"
 MESSAGES_OPERATION = "messages"
 COUNT_TOKENS_OPERATION = "count_tokens"
+UPSTREAM_MESSAGE_LIMIT = 500
 
 
 class AuthMiddleware:
@@ -63,6 +64,7 @@ class AuthMiddleware:
             output_tokens=None,
             usage_estimated=False,
             error="authentication_error",
+            upstream_message=None,
             duration_ms=_duration(started),
         )
         response = errors.error_response(
@@ -98,6 +100,7 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
             output_tokens=None,
             usage_estimated=False,
             error=None,
+            upstream_message=None,
             duration_ms=_duration(started),
         )
         return response
@@ -118,6 +121,7 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
             "output_tokens": None,
             "usage_estimated": False,
             "error": None,
+            "upstream_message": None,
         }
         streaming = False
         try:
@@ -156,15 +160,17 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
                     canonical, provider, config.timeout_seconds
                 )
             fields["status"] = result.status
-            if result.status >= 400:
+            if isinstance(result, UpstreamResult) and result.status >= 400:
                 error_type = errors.map_upstream(result.status)
                 fields["error"] = error_type
-                return errors.error_response(
-                    result.status,
-                    error_type,
-                    f"upstream provider {provider.name} returned status"
-                    f" {result.status}",
+                detail = _upstream_detail(result.error_message)
+                fields["upstream_message"] = detail
+                message = (
+                    f"upstream provider {provider.name} returned status {result.status}"
                 )
+                if detail is not None:
+                    message = f"{message}: {detail}"
+                return errors.error_response(result.status, error_type, message)
             fields["input_tokens"] = result.usage.input_tokens
             fields["output_tokens"] = result.usage.output_tokens
             fields["usage_estimated"] = result.usage.estimated
@@ -236,6 +242,7 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
             output_tokens=None,
             usage_estimated=False,
             error=error_type,
+            upstream_message=None,
             duration_ms=_duration(started),
         )
         return errors.error_response(error.status_code, error_type, str(error.detail))
@@ -351,6 +358,13 @@ def listener_url(config: Config) -> str:
     """The URL clients use for this configuration's loopback listener."""
     host = "[::1]" if config.host == "::1" else config.host
     return f"http://{host}:{config.port}"
+
+
+def _upstream_detail(message: str | None) -> str | None:
+    """Redact the upstream message and cap it at 500 characters (R48)."""
+    if message is None:
+        return None
+    return redact(message)[:UPSTREAM_MESSAGE_LIMIT]
 
 
 def _duration(started: float) -> float:

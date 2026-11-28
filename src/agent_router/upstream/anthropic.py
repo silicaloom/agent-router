@@ -11,6 +11,7 @@ import httpx
 from ..adapters import CanonicalRequest, SseEvent, UpstreamResult, UpstreamStream, Usage
 from ..config import Provider
 from ..errors import UpstreamError
+from . import error_result
 
 
 class AnthropicUpstream:
@@ -95,12 +96,9 @@ async def _post_json(
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(url, json=payload, headers=headers)
-            if response.is_success:
-                body = _decode_success(response, provider, url)
-                usage = _message_usage(body)
-            else:
-                body = _decode_error(response)
-                usage = Usage()
+            if not response.is_success:
+                return error_result(response)
+            body = _decode_success(response, provider, url)
     except httpx.TimeoutException:
         raise UpstreamError(
             504, f"provider {provider.name} timed out at {url}"
@@ -109,7 +107,9 @@ async def _post_json(
         raise UpstreamError(
             502, f"could not reach provider {provider.name} at {url}"
         ) from None
-    return UpstreamResult(status=response.status_code, body=body, usage=usage)
+    return UpstreamResult(
+        status=response.status_code, body=body, usage=_message_usage(body)
+    )
 
 
 async def _post_stream(
@@ -137,7 +137,7 @@ async def _post_stream(
     if not response.is_success:
         try:
             await response.aread()
-            body = _decode_error(response)
+            result = error_result(response)
         except httpx.TimeoutException:
             raise UpstreamError(
                 504, f"provider {provider.name} timed out at {url}"
@@ -149,7 +149,7 @@ async def _post_stream(
         finally:
             await response.aclose()
             await client.aclose()
-        return UpstreamResult(status=response.status_code, body=body)
+        return result
 
     usage = Usage()
     return UpstreamStream(
@@ -260,11 +260,3 @@ def _decode_success(
             502, f"provider {provider.name} returned a non-object JSON body at {url}"
         ) from None
     return body
-
-
-def _decode_error(response: httpx.Response) -> dict[str, Any]:
-    try:
-        body = response.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
