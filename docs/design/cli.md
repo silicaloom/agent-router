@@ -22,7 +22,10 @@ file is not gated.
   user can find them without changing a working sample (R15).
 - **Exit codes.** `--version` and a successful `init` exit 0; a configuration
   or token error prints one redacted `error:` line to stderr and exits 1.
-  Argument errors are argparse's exit 2 with usage (R1, R4).
+  A protocol name that has no adapter is a `ConfigError` from
+  `service.create_app`, caught by `serve` and reported the same way, so
+  startup validation does not change the CLI's contract. Argument errors are
+  argparse's exit 2 with usage (R1, R4, R42).
 - **Signals.** Uvicorn's `Server.run` restores the signal handlers from before
   the run and then re-raises the caught signal, which would terminate the
   process with that signal. The CLI installs a handler that only sets

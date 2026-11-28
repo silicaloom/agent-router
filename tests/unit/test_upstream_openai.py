@@ -32,12 +32,15 @@ def install_transport(
     monkeypatch.setattr("agent_router.upstream.openai.httpx.AsyncClient", factory)
 
 
-def provider() -> config.Provider:
+def provider(base: str = "https://upstream.example.com/v1") -> config.Provider:
     return config.Provider(
         name="first",
         api_key="provider-key",
-        openai_base_url="https://upstream.example.com/v1",
+        base_urls={"openai": base},
     )
+
+
+CHAT_COMPLETIONS_URL = "https://upstream.example.com/v1/chat/completions"
 
 
 def request(stream: bool = False) -> CanonicalRequest:
@@ -94,6 +97,35 @@ async def test_a_streaming_request_returns_translated_events(
     assert payload["n"] == 1
 
 
+async def test_a_base_url_without_v1_gets_one_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(sent: httpx.Request) -> httpx.Response:
+        seen.append(sent)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    install_transport(monkeypatch, handler)
+
+    await OpenAIUpstream().send(
+        request(), provider("https://upstream.example.com"), 10.0
+    )
+
+    assert str(seen[0].url) == CHAT_COMPLETIONS_URL
+
+
 async def test_a_streaming_non_success_status_is_returned_for_mapping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -131,7 +163,7 @@ async def test_streaming_transport_failures_are_mapped(
 
     assert error.value.status == status
     assert "first" in error.value.message
-    assert provider().openai_chat_completions_url() in error.value.message
+    assert CHAT_COMPLETIONS_URL in error.value.message
 
 
 class RecordingByteStream(httpx.AsyncByteStream):
@@ -180,7 +212,7 @@ async def test_an_invalid_stream_event_is_a_502(
 
     assert error.value.status == 502
     assert "first" in error.value.message
-    assert provider().openai_chat_completions_url() in error.value.message
+    assert CHAT_COMPLETIONS_URL in error.value.message
 
 
 async def test_a_non_success_status_is_returned_for_mapping(
@@ -207,7 +239,7 @@ async def test_invalid_json_is_a_502(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert error.value.status == 502
     assert "first" in error.value.message
-    assert provider().openai_chat_completions_url() in error.value.message
+    assert CHAT_COMPLETIONS_URL in error.value.message
 
 
 async def test_a_timeout_is_a_504(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,7 +253,7 @@ async def test_a_timeout_is_a_504(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert error.value.status == 504
     assert "first" in error.value.message
-    assert provider().openai_chat_completions_url() in error.value.message
+    assert CHAT_COMPLETIONS_URL in error.value.message
 
 
 async def test_a_connection_failure_is_a_502(
@@ -237,4 +269,4 @@ async def test_a_connection_failure_is_a_502(
 
     assert error.value.status == 502
     assert "first" in error.value.message
-    assert provider().openai_chat_completions_url() in error.value.message
+    assert CHAT_COMPLETIONS_URL in error.value.message

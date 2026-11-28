@@ -73,6 +73,11 @@ CASES = [
         token_mode=0o644,
         expected="chmod 600",
     ),
+    Case(
+        "unknown-protocol",
+        valid_config("key", 8787).replace("anthropic_base_url", "custom_base_url"),
+        expected="providers.first.custom_base_url",
+    ),
 ]
 
 

@@ -56,8 +56,11 @@ def provider(base: str = "https://upstream.example.com") -> config.Provider:
     return config.Provider(
         name="first",
         api_key="provider-key",
-        anthropic_base_url=base,
+        base_urls={"anthropic": base},
     )
+
+
+MESSAGES_URL = "https://upstream.example.com/v1/messages"
 
 
 async def test_send_forwards_the_request_with_the_provider_key(
@@ -167,7 +170,7 @@ async def test_a_timeout_is_a_504(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert error.value.status == 504
     assert "first" in error.value.message
-    assert provider().anthropic_messages_url() in error.value.message
+    assert MESSAGES_URL in error.value.message
 
 
 async def test_a_connection_failure_is_a_502(
@@ -187,7 +190,7 @@ async def test_a_connection_failure_is_a_502(
 
     assert error.value.status == 502
     assert "first" in error.value.message
-    assert provider().anthropic_messages_url() in error.value.message
+    assert MESSAGES_URL in error.value.message
 
 
 async def test_a_streaming_request_returns_events_and_usage(
@@ -259,7 +262,7 @@ async def test_a_malformed_stream_event_is_a_502(
 
     assert error.value.status == 502
     assert "first" in error.value.message
-    assert provider().anthropic_messages_url() in error.value.message
+    assert MESSAGES_URL in error.value.message
 
 
 async def test_a_streaming_upstream_error_is_returned_for_mapping(

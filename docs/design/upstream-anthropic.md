@@ -26,5 +26,7 @@ architecture. This file is not gated.
   `<anthropic_base_url>/v1/messages/count_tokens` through the same helper as
   Messages, so timeout and connection failures have the same 504/502 mapping
   and messages (R19, R28).
-- **Base URL.** The config module owns version-path normalization; this module
-  asks the provider for the Messages or token-count URL and never builds one.
+- **Base URL.** Config stores the provider's `anthropic_base_url` without a
+  trailing slash; this module builds `/v1/messages` or
+  `/v1/messages/count_tokens`, adding `/v1` only when the base does not
+  already end with it (R24). Path knowledge stays with the protocol adapter.

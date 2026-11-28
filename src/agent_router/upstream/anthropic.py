@@ -31,7 +31,7 @@ class AnthropicUpstream:
         adapter's selected protocol headers (``anthropic-version`` and
         ``anthropic-beta``) are kept.
         """
-        url = provider.anthropic_messages_url()
+        url = _url(provider, "/messages")
         payload = _payload(request)
         headers = _headers(request, provider)
         if request.stream:
@@ -42,7 +42,7 @@ class AnthropicUpstream:
         self, request: CanonicalRequest, provider: Provider, timeout: float
     ) -> UpstreamResult:
         """POST the original body to the provider's token-count endpoint."""
-        url = provider.anthropic_count_tokens_url()
+        url = _url(provider, "/messages/count_tokens")
         result = await _post_json(
             url,
             _payload(request),
@@ -59,6 +59,14 @@ class AnthropicUpstream:
             else None
         )
         return UpstreamResult(status=result.status, body=result.body, usage=usage)
+
+
+def _url(provider: Provider, suffix: str) -> str:
+    """Build a Messages URL without duplicating a ``/v1`` already in the base."""
+    base = provider.base_url("anthropic")
+    if base.endswith("/v1"):
+        return f"{base}{suffix}"
+    return f"{base}/v1{suffix}"
 
 
 def _payload(request: CanonicalRequest) -> dict[str, Any]:

@@ -57,9 +57,9 @@ through the interface only.
 | Module | Interface | Hides |
 |---|---|---|
 | `cli` | `main(argv) -> int`; `init(args)`, `serve(args)` | Argument parsing, file modes, token creation, signal handling, startup text |
-| `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider and route validation with field paths |
+| `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider and route validation with field paths, and generic parsing of `<protocol>_base_url` fields |
 | `routing` | `resolve(config, model) -> Route` | Exact then prefix-wildcard then `default` matching; upstream model mapping |
-| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model, the protocol registry, startup validation of configured protocol names, and the preference order for a provider that exposes several protocols |
+| `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`, `validate_protocols(config)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model, the protocol registry, startup validation of configured protocol names, and the registration-order preference for a provider that exposes several protocols |
 | `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
 | `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_count_tokens(...)`, `encode_stream(event) -> bytes` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
 | `translation.openai` | `to_openai_request`, `to_anthropic_response`, `translate_stream` | All Anthropic-to-OpenAI and OpenAI-to-Anthropic mappings, including tool-call accumulation |
@@ -82,7 +82,7 @@ Nothing long-lived is stored except three files, all under
 
 | Path | Mode | Contents |
 |---|---|---|
-| `config.toml` | 0600 | Server host and port, upstream timeout and body limit, providers with `api_key` and `anthropic_base_url`/`openai_base_url`, routes, logging level and path |
+| `config.toml` | 0600 | Server host and port, upstream timeout and body limit, providers with `api_key` and one `<protocol>_base_url` per declared protocol, routes, logging level and path |
 | `token` | 0600 | The local access token: at least 32 random bytes, printed as `ANTHROPIC_AUTH_TOKEN` |
 | `logs/agent-router.log` | 0600 (directory 0700) | One JSONL record per request, plus startup records; no bodies, tool data, or secrets |
 
@@ -94,10 +94,14 @@ The config uses nested TOML tables. A route pattern is an exact model name or a
 trailing-`*` prefix wildcard; `default` is the reserved fallback key. Each
 route names the provider's upstream `model`; Claude Code's model name is never
 sent implicitly because third-party providers, including Anthropic-compatible
-ones such as a llama.cpp host serving DeepSeek, expect their own model name. At
-least one of `anthropic_base_url` and `openai_base_url` is required per
-provider; the presence of `anthropic_base_url` makes the
-Anthropic-compatible protocol available and preferred.
+ones such as a llama.cpp host serving DeepSeek, expect their own model name. A
+provider declares each protocol it exposes with a `<protocol>_base_url` field;
+at least one is required. Built-in registration order makes `anthropic` the
+preferred protocol when a provider declares several, because it needs no
+translation. The field-name pattern is the schema extension point: a new
+protocol needs an adapter registered under its name, and its
+`<protocol>_base_url` becomes valid without changing the config schema;
+`validate_protocols` rejects a field whose protocol has no adapter at startup.
 
 ```toml
 [server]
@@ -210,10 +214,12 @@ acceptance in the README with a real third-party provider (requirement 47).
 - **Limits are configuration.** The 32 MiB body limit and the 120-second
   upstream timeout are validated `server` fields rather than constants, so a
   deployment can tune them and a bad value fails startup (R15).
-- **Prefer the Anthropic-compatible endpoint.** The adapter registry owns a
-  protocol preference order, so a provider that exposes both always takes the
-  path with less translation and routing never hardcodes a protocol name; the
-  chosen protocol is logged (R23, R39).
+- **Prefer the Anthropic-compatible endpoint by registration order.** The
+  adapter registry owns the preference order and built-ins register `anthropic`
+  before `openai`, so a provider that exposes both always takes the path with
+  less translation and routing never hardcodes a protocol name; the chosen
+  protocol is logged (R23, R39). A protocol registered later is used only when
+  the provider declares no earlier one.
 - **Stateless process.** Configuration is re-read only at startup; there is no
   hot reload, database, or background worker (out of scope; R29).
 - **Local security boundary.** Loopback binding plus a per-install token is the

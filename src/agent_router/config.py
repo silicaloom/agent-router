@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 _LOG_LEVELS = ("debug", "info", "warning", "error")
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PROTOCOL_FIELD = "_base_url"
 _MISSING = object()
 
 
@@ -26,35 +27,25 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Provider:
-    """One third-party upstream and the endpoints it exposes."""
+    """One third-party upstream and the base URL of each declared protocol.
+
+    The protocol names are the prefixes of the provider's ``<protocol>_base_url``
+    fields. Whether a name is usable is decided by the adapter registry at
+    startup, so the config schema does not need to know every protocol.
+    """
 
     name: str
     api_key: str
-    anthropic_base_url: str | None = None
-    openai_base_url: str | None = None
+    base_urls: dict[str, str]
 
-    def anthropic_messages_url(self) -> str:
-        """The Anthropic Messages endpoint for this provider."""
-        return self._anthropic_url("/messages")
-
-    def anthropic_count_tokens_url(self) -> str:
-        """The Anthropic token-count endpoint for this provider."""
-        return self._anthropic_url("/messages/count_tokens")
-
-    def openai_chat_completions_url(self) -> str:
-        """The Chat Completions endpoint for this provider."""
-        if self.openai_base_url is None:
-            raise ValueError(f"provider {self.name} has no openai_base_url")
-        if self.openai_base_url.endswith("/v1"):
-            return f"{self.openai_base_url}/chat/completions"
-        return f"{self.openai_base_url}/v1/chat/completions"
-
-    def _anthropic_url(self, suffix: str) -> str:
-        if self.anthropic_base_url is None:
-            raise ValueError(f"provider {self.name} has no anthropic_base_url")
-        if self.anthropic_base_url.endswith("/v1"):
-            return f"{self.anthropic_base_url}{suffix}"
-        return f"{self.anthropic_base_url}/v1{suffix}"
+    def base_url(self, protocol: str) -> str:
+        """The configured base URL for ``protocol``."""
+        try:
+            return self.base_urls[protocol]
+        except KeyError:
+            raise ValueError(
+                f"provider {self.name} does not declare {protocol}_base_url"
+            ) from None
 
 
 @dataclass(frozen=True)
@@ -180,9 +171,11 @@ def _providers(value: Any, path: Path) -> dict[str, Provider]:
     for name, value in provider_tables.items():
         field = f"providers.{name}"
         table = _table(value, field, path)
-        _reject_unknown(
-            table, {"api_key", "anthropic_base_url", "openai_base_url"}, path, field
-        )
+        for key in table:
+            if key != "api_key" and not (
+                key.endswith(_PROTOCOL_FIELD) and len(key) > len(_PROTOCOL_FIELD)
+            ):
+                raise ConfigError(f"{path}:{field}.{key}: unknown field")
 
         api_key = table.get("api_key", _MISSING)
         if api_key is _MISSING:
@@ -191,17 +184,19 @@ def _providers(value: Any, path: Path) -> dict[str, Provider]:
             raise ConfigError(f"{path}:{field}.api_key: expected a string")
         expanded = _expand_api_key(api_key, path, f"{field}.api_key")
 
-        anthropic = _base_url(table, "anthropic_base_url", path, field)
-        openai = _base_url(table, "openai_base_url", path, field)
-        if anthropic is None and openai is None:
+        base_urls = {
+            key[: -len(_PROTOCOL_FIELD)]: _base_url(table, key, path, field)
+            for key in table
+            if key.endswith(_PROTOCOL_FIELD)
+        }
+        if not base_urls:
             raise ConfigError(
-                f"{path}:{field}: requires anthropic_base_url or openai_base_url"
+                f"{path}:{field}: requires at least one <protocol>_base_url field"
             )
         providers[name] = Provider(
             name=name,
             api_key=expanded,
-            anthropic_base_url=anthropic,
-            openai_base_url=openai,
+            base_urls=base_urls,
         )
     return providers
 
@@ -280,9 +275,7 @@ def _expand_api_key(value: str, path: Path, field: str) -> str:
     return value
 
 
-def _base_url(table: dict[str, Any], key: str, path: Path, field: str) -> str | None:
-    if key not in table:
-        return None
+def _base_url(table: dict[str, Any], key: str, path: Path, field: str) -> str:
     value = table[key]
     if not isinstance(value, str):
         raise ConfigError(f"{path}:{field}.{key}: expected a string")

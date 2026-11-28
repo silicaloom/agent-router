@@ -53,3 +53,8 @@ This file is not gated.
   and the selected upstream; the only protocol name in the module is the
   ingress constant. That keeps authentication, routing, and logging free of
   protocol-specific behavior (ADR 0002).
+- **Startup validation.** `create_app` registers the built-in adapters and
+  then validates every provider's declared protocols, so an unknown protocol
+  name fails before the listener starts. The service still dispatches by
+  registry lookup, so a test-only adapter registered under a new protocol name
+  is used without any other change (R41, R42).
