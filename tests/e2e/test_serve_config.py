@@ -20,6 +20,7 @@ class Case:
     text: str
     mode: int = 0o600
     token_mode: int = 0o600
+    active: str | None = "first\n"
     expected: str = ""
 
 
@@ -33,9 +34,14 @@ port = {port}
 api_key = "{api_key}"
 anthropic_base_url = "https://first.example.com"
 
-[routes.claude-sonnet-4-5]
-provider = "first"
-model = "upstream-model"
+[providers.first.models]
+"claude-sonnet-4-5" = "upstream-model"
+"""
+
+
+MODELS_TABLE = """
+[providers.first.models]
+"claude-sonnet-4-5" = "upstream-model"
 """
 
 
@@ -47,9 +53,22 @@ CASES = [
         expected="server.port",
     ),
     Case(
-        "unknown-provider",
-        valid_config("key", 8787).replace('provider = "first"', 'provider = "other"'),
-        expected="routes.claude-sonnet-4-5.provider",
+        "missing-models-table",
+        valid_config("key", 8787).replace(MODELS_TABLE, ""),
+        expected="providers.first.models",
+    ),
+    Case(
+        "empty-models-table",
+        valid_config("key", 8787).replace(MODELS_TABLE, "\n[providers.first.models]\n"),
+        expected="providers.first.models",
+    ),
+    Case(
+        "top-level-routes-table",
+        valid_config("key", 8787).replace(
+            MODELS_TABLE,
+            '\n[routes."claude-sonnet-4-5"]\nprovider = "first"\n',
+        ),
+        expected="routes",
     ),
     Case(
         "missing-environment-variable",
@@ -78,6 +97,18 @@ CASES = [
         valid_config("key", 8787).replace("anthropic_base_url", "custom_base_url"),
         expected="providers.first.custom_base_url",
     ),
+    Case(
+        "missing-active-file",
+        valid_config("key", 8787),
+        active=None,
+        expected="agent-router use",
+    ),
+    Case(
+        "empty-active-file",
+        valid_config("key", 8787),
+        active="\n",
+        expected="agent-router use",
+    ),
 ]
 
 
@@ -99,6 +130,8 @@ def test_serve_rejects_invalid_configuration(case: Case, home: Path) -> None:
     config_path.chmod(case.mode)
     token_path = write_private(root / "token", f"{auth.generate_token()}\n")
     token_path.chmod(case.token_mode)
+    if case.active is not None:
+        write_private(root / "active", case.active)
     environment = {**os.environ, "HOME": str(home)}
 
     result = subprocess.run(
@@ -116,9 +149,14 @@ def test_serve_rejects_invalid_configuration(case: Case, home: Path) -> None:
         timeout=10,
     )
 
-    relevant_path = token_path if case.name == "group-readable-token" else config_path
     assert result.returncode != 0
-    assert str(relevant_path) in result.stderr
+    if case.name in {"missing-active-file", "empty-active-file"}:
+        assert str(root / "active") in result.stderr
+    else:
+        relevant_path = (
+            token_path if case.name == "group-readable-token" else config_path
+        )
+        assert str(relevant_path) in result.stderr
     assert case.expected in result.stderr
     assert secret_value not in result.stderr
 

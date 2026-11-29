@@ -27,16 +27,19 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Provider:
-    """One third-party upstream and the base URL of each declared protocol.
+    """One third-party upstream, its protocols, and its model map.
 
     The protocol names are the prefixes of the provider's ``<protocol>_base_url``
     fields. Whether a name is usable is decided by the adapter registry at
     startup, so the config schema does not need to know every protocol.
+    ``models`` maps a Claude Code model name or a trailing-``*`` prefix wildcard
+    to the model this provider expects; ``default`` is the fallback key.
     """
 
     name: str
     api_key: str
     base_urls: dict[str, str]
+    models: dict[str, str]
 
     def base_url(self, protocol: str) -> str:
         """The configured base URL for ``protocol``."""
@@ -46,15 +49,6 @@ class Provider:
             raise ValueError(
                 f"provider {self.name} does not declare {protocol}_base_url"
             ) from None
-
-
-@dataclass(frozen=True)
-class Route:
-    """A model pattern mapped to a provider and an upstream model."""
-
-    pattern: str
-    provider: str
-    model: str
 
 
 @dataclass(frozen=True)
@@ -73,7 +67,6 @@ class Config:
     host: str
     port: int
     providers: dict[str, Provider]
-    routes: dict[str, Route]
     logging: LoggingConfig
     timeout_seconds: float = 120.0
     max_body_bytes: int = 32 * 1024 * 1024
@@ -91,21 +84,19 @@ def load(path: Path) -> Config:
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"{path}: invalid TOML: {error}") from None
 
-    _reject_unknown(data, {"server", "providers", "routes", "logging"}, path, "")
-    for required in ("server", "providers", "routes"):
+    _reject_unknown(data, {"server", "providers", "logging"}, path, "")
+    for required in ("server", "providers"):
         if required not in data:
             raise ConfigError(f"{path}:{required}: required table is missing")
 
     host, port, timeout_seconds, max_body_bytes = _server(data["server"], path)
     providers = _providers(data["providers"], path)
-    routes = _routes(data["routes"], providers, path)
     logging = _logging(data.get("logging", {}), path)
     return Config(
         path=path,
         host=host,
         port=port,
         providers=providers,
-        routes=routes,
         logging=logging,
         timeout_seconds=timeout_seconds,
         max_body_bytes=max_body_bytes,
@@ -172,7 +163,7 @@ def _providers(value: Any, path: Path) -> dict[str, Provider]:
         field = f"providers.{name}"
         table = _table(value, field, path)
         for key in table:
-            if key != "api_key" and not (
+            if key not in {"api_key", "models"} and not (
                 key.endswith(_PROTOCOL_FIELD) and len(key) > len(_PROTOCOL_FIELD)
             ):
                 raise ConfigError(f"{path}:{field}.{key}: unknown field")
@@ -197,39 +188,33 @@ def _providers(value: Any, path: Path) -> dict[str, Provider]:
             name=name,
             api_key=expanded,
             base_urls=base_urls,
+            models=_models(table.get("models", _MISSING), path, f"{field}.models"),
         )
     return providers
 
 
-def _routes(value: Any, providers: dict[str, Provider], path: Path) -> dict[str, Route]:
-    route_tables = _table(value, "routes", path)
-    if not route_tables:
-        raise ConfigError(f"{path}:routes: at least one route is required")
+def _models(value: Any, path: Path, field: str) -> dict[str, str]:
+    """Validate one provider's model map; empty or absent is a startup error."""
+    if value is _MISSING:
+        raise ConfigError(f"{path}:{field}: required; list at least one model pattern")
+    if not isinstance(value, dict):
+        raise ConfigError(f"{path}:{field}: expected a table")
+    if not value:
+        raise ConfigError(f"{path}:{field}: at least one model pattern is required")
 
-    routes: dict[str, Route] = {}
-    for pattern, value in route_tables.items():
-        field = f"routes.{pattern}"
-        table = _table(value, field, path)
-        _reject_unknown(table, {"provider", "model"}, path, field)
+    models: dict[str, str] = {}
+    for pattern, model in value.items():
         if not pattern:
-            raise ConfigError(f"{path}:{field}: route pattern must not be empty")
-
-        provider = table.get("provider", _MISSING)
-        if provider is _MISSING:
-            raise ConfigError(f"{path}:{field}.provider: required")
-        if not isinstance(provider, str) or not provider:
-            raise ConfigError(f"{path}:{field}.provider: expected a non-empty string")
-        if provider not in providers:
-            raise ConfigError(f"{path}:{field}.provider: unknown provider")
-
-        model = table.get("model", _MISSING)
-        if model is _MISSING:
-            raise ConfigError(f"{path}:{field}.model: required")
+            raise ConfigError(f"{path}:{field}: model pattern must not be empty")
+        if pattern == "*":
+            raise ConfigError(
+                f"{path}:{field}: {pattern}: a wildcard needs a prefix;"
+                " use default as the fallback"
+            )
         if not isinstance(model, str) or not model:
-            raise ConfigError(f"{path}:{field}.model: expected a non-empty string")
-
-        routes[pattern] = Route(pattern=pattern, provider=provider, model=model)
-    return routes
+            raise ConfigError(f"{path}:{field}.{pattern}: expected a non-empty string")
+        models[pattern] = model
+    return models
 
 
 def _logging(value: Any, path: Path) -> LoggingConfig:

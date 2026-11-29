@@ -271,7 +271,7 @@ Acceptance criteria:
 
 ## S10: Switch the active provider without restarting
 
-Status: Todo
+Status: In progress
 
 Acceptance criteria:
 - Each provider owns a `models` table mapping a Claude Code model name or

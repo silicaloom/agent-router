@@ -340,7 +340,7 @@ def write_config(
     anthropic_base_url: str | None = None,
     openai_base_url: str | None = None,
     log_path: Path | None = None,
-    routes: dict[str, str] | None = None,
+    models: dict[str, str] | None = None,
     timeout_seconds: float | None = None,
     max_body_bytes: int | None = None,
 ) -> Path:
@@ -357,26 +357,24 @@ port = {port}
     if max_body_bytes is not None:
         server += f"max_body_bytes = {max_body_bytes}\n"
 
-    route_text = ""
-    for pattern, model in (routes or {"claude-sonnet-4-5": "upstream-model"}).items():
-        route_text += f"""
-[routes."{pattern}"]
-provider = "mock"
-model = "{model}"
-"""
     provider = f'[providers.mock]\napi_key = "{api_key}"\n'
     if anthropic_base_url is not None:
         provider += f'anthropic_base_url = "{anthropic_base_url}"\n'
     if openai_base_url is not None:
         provider += f'openai_base_url = "{openai_base_url}"\n'
 
+    provider += "\n[providers.mock.models]\n"
+    for pattern, model in (models or {"claude-sonnet-4-5": "upstream-model"}).items():
+        provider += f'"{pattern}" = "{model}"\n'
+
     text = f"""{server}
 {provider}
-{route_text}
 [logging]
 {logging}
 """
-    return write_private(path, text)
+    written = write_private(path, text)
+    write_private(path.parent / "active", "mock\n")
+    return written
 
 
 @dataclass
@@ -404,7 +402,7 @@ def router_factory(tmp_path: Path) -> Iterator[Callable[..., RouterHarness]]:
         upstream: MockUpstream | None = None,
         anthropic_base_url: str | None = None,
         openai_base_url: str | None = None,
-        routes: dict[str, str] | None = None,
+        models: dict[str, str] | None = None,
         timeout_seconds: float | None = None,
         max_body_bytes: int | None = None,
     ) -> RouterHarness:
@@ -415,14 +413,16 @@ def router_factory(tmp_path: Path) -> Iterator[Callable[..., RouterHarness]]:
             anthropic_base_url = upstream.base_url
         index = len(started)
         log_path = tmp_path / "logs" / f"agent-router-{index}.log"
+        # Each router gets its own directory: the active file sits beside its
+        # config, so two routers in one test must not share one.
         config_path = write_config(
-            tmp_path / f"config-{index}.toml",
+            tmp_path / f"router-{index}" / "config.toml",
             port=free_port(),
             anthropic_base_url=anthropic_base_url,
             openai_base_url=openai_base_url,
             api_key=api_key,
             log_path=log_path,
-            routes=routes,
+            models=models,
             timeout_seconds=timeout_seconds,
             max_body_bytes=max_body_bytes,
         )

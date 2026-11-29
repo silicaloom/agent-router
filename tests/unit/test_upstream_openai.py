@@ -37,6 +37,7 @@ def provider(base: str = "https://upstream.example.com/v1") -> config.Provider:
         name="first",
         api_key="provider-key",
         base_urls={"openai": base},
+        models={"claude-*": "upstream-model"},
     )
 
 

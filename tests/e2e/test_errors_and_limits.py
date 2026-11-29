@@ -193,7 +193,7 @@ def test_a_wrong_method_is_a_405(router: RouterHarness) -> None:
     assert response.json()["type"] == "error"
 
 
-def test_route_exact_wildcard_and_default_apply_the_upstream_model(
+def test_models_exact_wildcard_and_default_apply_the_upstream_model(
     router_factory: Callable[..., RouterHarness],
 ) -> None:
     routes = {
@@ -201,7 +201,7 @@ def test_route_exact_wildcard_and_default_apply_the_upstream_model(
         "claude-*": "wildcard-model",
         "default": "default-model",
     }
-    router = router_factory(routes=routes)
+    router = router_factory(models=routes)
 
     for model in ("claude-sonnet-4-5", "claude-opus-4-6", "gpt-5"):
         response = post_message(router, {**REQUEST_BODY, "model": model})
@@ -214,10 +214,10 @@ def test_route_exact_wildcard_and_default_apply_the_upstream_model(
     assert recorded_models == ["exact-model", "wildcard-model", "default-model"]
 
 
-def test_a_route_miss_is_a_400_listing_the_patterns(
+def test_a_model_miss_is_a_400_listing_the_patterns(
     router_factory: Callable[..., RouterHarness],
 ) -> None:
-    router = router_factory(routes={"claude-*": "wildcard-model"})
+    router = router_factory(models={"claude-*": "wildcard-model"})
 
     response = post_message(router, {**REQUEST_BODY, "model": "gpt-5"})
 

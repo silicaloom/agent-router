@@ -1,12 +1,17 @@
+"""Two configured providers, switched through the active file while serving."""
+
 from __future__ import annotations
 
+import itertools
 import json
+import os
 import secrets
+import time
 from pathlib import Path
 
 import httpx
 
-from agent_router import auth, config, service
+from agent_router import auth, config, selection, service
 from agent_router.logging import RequestLog
 
 from .conftest import (
@@ -37,13 +42,13 @@ EXPECTED_OPENAI_MESSAGE = {
 
 
 def config_text(
-    path: Path,
     *,
     port: int,
     anthropic_url: str,
     both_openai_url: str,
     openai_only_url: str,
     keys: dict[str, str],
+    log_path: Path,
 ) -> str:
     return f"""\
 [server]
@@ -55,25 +60,23 @@ api_key = "{keys["both"]}"
 anthropic_base_url = "{anthropic_url}"
 openai_base_url = "{both_openai_url}"
 
+[providers.both.models]
+"claude-*" = "both-model"
+
 [providers.openai-only]
 api_key = "{keys["openai-only"]}"
 openai_base_url = "{openai_only_url}"
 
-[routes."claude-both"]
-provider = "both"
-model = "both-model"
-
-[routes."claude-openai"]
-provider = "openai-only"
-model = "openai-model"
+[providers.openai-only.models]
+"claude-*" = "openai-model"
 
 [logging]
 level = "info"
-path = "{path}"
+path = "{log_path}"
 """
 
 
-def post(port: int, token: str, model: str) -> httpx.Response:
+def post(port: int, token: str, model: str = "claude-sonnet-4-5") -> httpx.Response:
     return httpx.post(
         f"http://127.0.0.1:{port}/v1/messages",
         headers={"authorization": f"Bearer {token}"},
@@ -82,7 +85,22 @@ def post(port: int, token: str, model: str) -> httpx.Response:
     )
 
 
-def test_two_providers_from_configuration_use_both_paths(tmp_path: Path) -> None:
+_tick = itertools.count(1)
+
+
+def set_active(path: Path, name: str) -> None:
+    """Rewrite the active file and force a modification time distinct from the last.
+
+    Change detection compares ``st_mtime_ns`` and the size, and two writes of
+    the same length can land in one filesystem timestamp tick. A human running
+    ``use`` cannot do that; a test can, so the helper makes each write distinct.
+    """
+    selection.write(path, name)
+    stamp = time.time_ns() + next(_tick) * 1_000_000
+    os.utime(path, ns=(stamp, stamp))
+
+
+def test_switching_the_active_provider_needs_no_restart(tmp_path: Path) -> None:
     anthropic_mock = start_mock_upstream()
     both_openai_mock = start_mock_openai_upstream()
     openai_only_mock = start_mock_openai_upstream()
@@ -92,30 +110,33 @@ def test_two_providers_from_configuration_use_both_paths(tmp_path: Path) -> None
     }
     port = free_port()
     log_path = tmp_path / "logs" / "agent-router.log"
+    active_path = tmp_path / "active"
     server: ServerThread | None = None
     try:
         config_path = write_private(
             tmp_path / "config.toml",
             config_text(
-                log_path,
                 port=port,
                 anthropic_url=anthropic_mock.base_url,
                 both_openai_url=both_openai_mock.base_url,
                 openai_only_url=openai_only_mock.base_url,
                 keys=keys,
+                log_path=log_path,
             ),
         )
+        write_private(active_path, "both\n")
         loaded = config.load(config_path)
         token = auth.generate_token()
-        logger = RequestLog(loaded.logging.path)
-        app = service.create_app(loaded, token, logger)
+        app = service.create_app(loaded, token, RequestLog(loaded.logging.path))
         server = ServerThread(app, port=loaded.port).start()
 
-        both = post(loaded.port, token, "claude-both")
-        openai = post(loaded.port, token, "claude-openai")
+        first = post(loaded.port, token)
+        set_active(active_path, "openai-only")
+        second = post(loaded.port, token)
+        health = httpx.get(f"http://127.0.0.1:{loaded.port}/health", timeout=10).json()
 
-        assert both.status_code == 200
-        assert both.json() == MESSAGE
+        assert first.status_code == 200
+        assert first.json() == MESSAGE
         assert len(anthropic_mock.recorder.requests) == 1
         recorded = anthropic_mock.recorder.requests[0]
         assert recorded.path == "/v1/messages"
@@ -123,23 +144,27 @@ def test_two_providers_from_configuration_use_both_paths(tmp_path: Path) -> None
         assert recorded.headers["x-api-key"] == keys["both"]
         assert both_openai_mock.recorder.requests == []
 
-        assert openai.status_code == 200
-        assert openai.json() == EXPECTED_OPENAI_MESSAGE
+        assert second.status_code == 200
+        assert second.json() == EXPECTED_OPENAI_MESSAGE
         assert len(openai_only_mock.recorder.requests) == 1
         translated = openai_only_mock.recorder.requests[0]
         assert translated.path == "/v1/chat/completions"
         assert translated.body["model"] == "openai-model"
         assert translated.headers["authorization"] == f"Bearer {keys['openai-only']}"
+        assert health["active"] == "openai-only"
 
-        records = [
-            json.loads(line) for line in loaded.logging.path.read_text().splitlines()
+        records = [json.loads(line) for line in log_path.read_text().splitlines()]
+        requests = [record for record in records if "request_id" in record]
+        assert [record["protocol"] for record in requests] == [
+            "anthropic",
+            "openai",
+            None,
         ]
-        assert [record["protocol"] for record in records] == ["anthropic", "openai"]
-        assert [record["provider"] for record in records] == [
+        assert [record["provider"] for record in requests[:2]] == [
             "both",
             "openai-only",
         ]
-        contents = loaded.logging.path.read_text()
+        contents = log_path.read_text()
         assert token not in contents
         for key in keys.values():
             assert key not in contents
@@ -149,3 +174,55 @@ def test_two_providers_from_configuration_use_both_paths(tmp_path: Path) -> None
         anthropic_mock.stop()
         both_openai_mock.stop()
         openai_only_mock.stop()
+
+
+def test_a_bad_active_value_keeps_the_last_provider_and_answers(
+    tmp_path: Path,
+) -> None:
+    upstream = start_mock_upstream()
+    api_key = "provider-" + secrets.token_urlsafe(16)
+    port = free_port()
+    log_path = tmp_path / "logs" / "agent-router.log"
+    active_path = tmp_path / "active"
+    server: ServerThread | None = None
+    try:
+        config_path = write_private(
+            tmp_path / "config.toml",
+            config_text(
+                port=port,
+                anthropic_url=upstream.base_url,
+                both_openai_url="https://both-openai.example.com",
+                openai_only_url="https://openai-only.example.com",
+                keys={"both": api_key, "openai-only": f"other-{api_key}"},
+                log_path=log_path,
+            ),
+        )
+        write_private(active_path, "both\n")
+        loaded = config.load(config_path)
+        token = auth.generate_token()
+        app = service.create_app(loaded, token, RequestLog(loaded.logging.path))
+        server = ServerThread(app, port=loaded.port).start()
+
+        for index, value in enumerate(("typo\n", "typo\n", "", None)):
+            if value is None:
+                active_path.unlink()
+            else:
+                set_active(active_path, value.strip())
+            response = post(loaded.port, token)
+            assert response.status_code == 200, index
+            assert response.json() == MESSAGE
+
+        assert len(upstream.recorder.requests) == 4
+
+        records = [json.loads(line) for line in log_path.read_text().splitlines()]
+        warnings = [
+            record
+            for record in records
+            if record.get("level") == "warning" and record.get("event") == "selection"
+        ]
+        assert [warning["active"] for warning in warnings] == ["typo", ""]
+        assert all(warning["provider"] == "both" for warning in warnings)
+    finally:
+        if server is not None:
+            server.stop()
+        upstream.stop()

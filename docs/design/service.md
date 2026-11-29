@@ -11,12 +11,15 @@ This file is not gated.
   (32 MiB by default) before reading, and cap the chunks of requests without a
   length at the same limit. The response is 413 in the Anthropic error
   envelope (R15). The limit is validated at startup like every other field.
-- **Active provider.** The service owns one `selection.Selector` built from the
-  config path, and asks it for the active provider name at the start of routing
-  each request. The selector does the file work and the change detection, so the
-  handler never touches the file and every path that routes gets the same
-  answer; a request that fails authentication never reads it. The name is looked
-  up in the already-loaded providers, so a switch costs no config reload (R50).
+- **Active provider.** `create_app` owns one `selection.Selector` and calls
+  `current()` once before returning, so a missing or empty `active` file fails
+  startup rather than the first request (R51). The same instance serves every
+  request, `/health`, and the startup line the CLI prints from
+  `app.state.selector`, so the three cannot disagree about which provider is
+  active. The handler asks the selector at the start of routing, after
+  authentication, so a rejected request never reads the file; the name is
+  looked up in the already-loaded providers, so a switch costs one `stat` and
+  no config reload (R50).
 - **Request lifecycle.** Assign a UUID request id, start a timer, parse JSON,
   parse the canonical request, resolve the active provider, resolve the model
   pattern and protocol, call the upstream, and stream or render the result. The
