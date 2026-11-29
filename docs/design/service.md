@@ -23,8 +23,9 @@ This file is not gated.
   same handler serves
   `/v1/messages` and `/v1/messages/count_tokens`; the operation only selects
   the upstream call and the ingress encoder. The logger records the final
-  status, route, upstream model, streaming flag, duration, tokens, error
-  category, and the upstream error message when present on every path,
+  status, matched model pattern, provider, upstream model, streaming flag,
+  duration, tokens, error category, and the upstream error message when
+  present on every path,
   including errors, without reading message bodies for the record (R36,
   R48). The upstream timeout comes from
   `server.timeout_seconds` (120 by default), not a constant.
