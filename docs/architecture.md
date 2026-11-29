@@ -5,20 +5,24 @@ Status: Approved
 How agent-router is built. What it must do is in
 [requirements.md](requirements.md). Reasons for the decisions that are costly
 to reverse are in [ADR 0001](adr/0001-python-uv-asgi-stack.md),
-[ADR 0002](adr/0002-pluggable-protocol-adapters.md), and
-[ADR 0003](adr/0003-toml-config-schema.md). This document holds what spans
+[ADR 0002](adr/0002-pluggable-protocol-adapters.md),
+[ADR 0003](adr/0003-toml-config-schema.md), and
+[ADR 0004](adr/0004-active-provider-file.md). This document holds what spans
 modules; the decisions inside one module are in `docs/design/<module>.md`.
 
 ## Overview
 
 agent-router is a local ASGI service wrapped by a CLI. `agent-router init`
-writes a 0600 TOML config and a 0600 local token. `agent-router serve` loads and
-validates the config, resolves the token, registers protocol adapters, binds
-`127.0.0.1`, and runs an HTTP server. A Claude Code request to
+writes a 0600 TOML config, a 0600 local token, and a 0600 `active` file naming
+the example provider; `agent-router use <name>` rewrites that file. `agent-router
+serve` loads and validates the config, resolves the token, registers protocol
+adapters, binds `127.0.0.1`, and runs an HTTP server. A Claude Code request to
 `POST /v1/messages` or `POST /v1/messages/count_tokens` passes, in order,
 through token authentication, body-size and JSON checks, the Anthropic ingress
-adapter (which parses the request into a canonical request), the route resolver
-(which selects a provider and upstream model), protocol selection (which prefers
+adapter (which parses the request into a canonical request), active-provider
+selection (which re-reads the `active` file when it has changed since the value
+in memory), the route resolver (which selects the upstream model in the active
+provider's model map), protocol selection (which prefers
 the provider's Anthropic-compatible endpoint and otherwise uses its
 OpenAI-compatible endpoint), the selected upstream adapter, and the ingress
 adapter again to encode the canonical response, token count, or SSE events. An OpenAI-compatible upstream runs the canonical
@@ -57,9 +61,10 @@ through the interface only.
 
 | Module | Interface | Hides |
 |---|---|---|
-| `cli` | `main(argv) -> int`; `init(args)`, `serve(args)` | Argument parsing, file modes, token creation, signal handling, startup text |
-| `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider and route validation with field paths, and generic parsing of `<protocol>_base_url` fields |
-| `routing` | `resolve(config, model) -> Route` | Exact then prefix-wildcard then `default` matching; upstream model mapping |
+| `cli` | `main(argv) -> int`; `init(args)`, `serve(args)`, `use(args)` | Argument parsing, file modes, token creation, signal handling, startup text, and writing the active provider |
+| `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider validation with field paths including each provider's model map, and generic parsing of `<protocol>_base_url` fields |
+| `routing` | `resolve(provider, model) -> Route` | Exact then longest-prefix-wildcard then `default` matching inside one provider's model map, and the upstream model it selects |
+| `selection` | `Selector(config, path).current() -> str`; `read(path)`, `write(path, name)` | The `active` file: one line, 0600, change detection by mtime, keeping the last valid provider, and one warning per distinct bad value |
 | `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`, `validate_protocols(config)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model including the upstream error message, the protocol registry, startup validation of configured protocol names, and the registration-order preference for a provider that exposes several protocols |
 | `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
 | `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_count_tokens(...)`, `encode_stream(event) -> bytes` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
@@ -78,24 +83,28 @@ registration line (ADR 0002).
 
 ## Data
 
-Nothing long-lived is stored except three files, all under
+Nothing long-lived is stored except four files, all under
 `~/.agent-router/`:
 
 | Path | Mode | Contents |
 |---|---|---|
-| `config.toml` | 0600 | Server host and port, upstream timeout and body limit, providers with `api_key` and one `<protocol>_base_url` per declared protocol, routes, logging level and path |
+| `config.toml` | 0600 | Server host and port, upstream timeout and body limit, providers with `api_key`, one `<protocol>_base_url` per declared protocol, and a `models` map, logging level and path |
 | `token` | 0600 | The local access token: at least 32 random bytes, printed as `ANTHROPIC_AUTH_TOKEN` |
+| `active` | 0600 | One line: the name of the active provider, written by `use` and re-read by a running `serve` |
 | `logs/agent-router.log` | 0600 (directory 0700) | One JSONL record per request, plus startup records; no message bodies, tool data, or secrets, with the upstream error message allowed by R48 as the only body-derived field |
 
 Secrets exist only in the config file, the token file, and environment
 variables referenced by `${VAR}`. They are expanded into memory at load time,
 never written to logs, and masked by `logging.redact` everywhere else.
 
-The config uses nested TOML tables. A route pattern is an exact model name or a
-trailing-`*` prefix wildcard; `default` is the reserved fallback key. Each
-route names the provider's upstream `model`; Claude Code's model name is never
-sent implicitly because third-party providers, including Anthropic-compatible
-ones such as a llama.cpp host serving DeepSeek, expect their own model name. A
+The config uses nested TOML tables. Each provider owns a `models` map from an
+exact Claude Code model name or a trailing-`*` prefix wildcard to the upstream
+model that provider expects; `default` is the reserved fallback key. There is no
+top-level route table, so switching the active provider switches every model
+name with it, and a provider's model map can never disagree with the provider
+that serves it. Claude Code's model name is never sent upstream implicitly
+because third-party providers, including Anthropic-compatible ones such as a
+llama.cpp host serving DeepSeek, expect their own model name. A
 provider declares each protocol it exposes with a `<protocol>_base_url` field;
 at least one is required. Built-in registration order makes `anthropic` the
 preferred protocol when a provider declares several, because it needs no
@@ -103,6 +112,16 @@ translation. The field-name pattern is the schema extension point: a new
 protocol needs an adapter registered under its name, and its
 `<protocol>_base_url` becomes valid without changing the config schema;
 `validate_protocols` rejects a field whose protocol has no adapter at startup.
+
+Only the active provider serves a request. `agent-router use <name>` writes the
+name to `active`; `serve` resolves that name to a provider at startup and
+before every request, re-reading the file when its mtime changed. Provider
+definitions and their model maps stay in the config, which is still read only
+at startup, so a switch moves no credentials onto a command line and needs no
+restart. The mtime check costs one `stat` per request. A missing or unreadable
+value keeps the last valid provider in effect and warns once, so a typo in the
+file cannot break a running session; only a missing file at startup is fatal,
+where the operator can still see the error.
 
 ```toml
 [server]
@@ -117,17 +136,16 @@ port = 8787
 api_key = "${EXAMPLE_API_KEY}"
 anthropic_base_url = "https://provider.example.com"
 
+[providers.example-anthropic.models]
+"claude-*" = "deepseek-r1"
+default = "deepseek-r1"
+
 [providers.example-openai]
 api_key = "${EXAMPLE_OPENAI_KEY}"
 openai_base_url = "https://provider.example.com/v1"
 
-[routes."claude-*"]
-provider = "example-anthropic"
-model = "deepseek-r1"
-
-[routes.default]
-provider = "example-openai"
-model = "gpt-compatible-model"
+[providers.example-openai.models]
+"claude-*" = "gpt-compatible-model"
 
 [logging]
 level = "info"
@@ -140,9 +158,10 @@ pyproject.toml            Package metadata, dependencies, entry point
 uv.lock                   Reproducible dependency lock
 Makefile                  `check` and `e2e`
 src/agent_router/
-  cli.py                  `init` and `serve`
+  cli.py                  `init`, `serve`, and `use`
   config.py               Config loading and validation
-  routing.py              Route resolution and protocol preference
+  routing.py              Per-provider route resolution
+  selection.py            The `active` provider file and change detection
   adapters.py             Protocol adapter registry
   auth.py                 Token creation, loading, and comparison
   ingress/anthropic.py    Anthropic request parsing and response/SSE encoding
@@ -180,8 +199,8 @@ skeleton sets this up.
 
 | Level | Covers | How |
 |---|---|---|
-| Unit | Config parsing, env expansion, permission checks, route matching, protocol preference, adapter registry, both translation directions, stream event encoding, error mapping, redactor | `pytest`; pure functions called directly; no sockets |
-| End to end | Auth, health, non-streaming and streaming text, tool round trips, error status mapping, timeouts, body limit, redaction, both upstream protocols and the both-protocol preference | `pytest` + `pytest-asyncio`; real ASGI app and mock `uvicorn` upstreams on loopback |
+| Unit | Config parsing, env expansion, permission checks, per-provider route matching, active-provider selection, protocol preference, adapter registry, both translation directions, stream event encoding, error mapping, redactor | `pytest`; pure functions called directly; no sockets |
+| End to end | Auth, health, non-streaming and streaming text, tool round trips, error status mapping, timeouts, body limit, redaction, both upstream protocols, the both-protocol preference, and switching provider between two requests of one running server | `pytest` + `pytest-asyncio`; real ASGI app and mock `uvicorn` upstreams on loopback |
 
 The coverage floor is 85% of `src/agent_router` lines. CLI glue and Uvicorn
 wiring are exercised in e2e rather than unit tests. Every acceptance criterion
@@ -227,8 +246,10 @@ acceptance in the README with a real third-party provider (requirement 47).
   message and logs it in its own field, which makes a provider's 4xx or 5xx
   diagnosable from the response and the log without exposing the rest of the
   body (R27, R37, R39, R48).
-- **Stateless process.** Configuration is re-read only at startup; there is no
-  hot reload, database, or background worker (out of scope; R29).
+- **One mutable input.** Configuration is re-read only at startup; there is no
+  hot reload, database, or background worker. The `active` file is the single
+  exception, because switching providers is the one change that must not
+  interrupt a session (ADR 0004; R50, R51).
 - **Local security boundary.** Loopback binding plus a per-install token is the
   whole authentication model; TLS and remote deployment are out of scope
   (R10, R11).

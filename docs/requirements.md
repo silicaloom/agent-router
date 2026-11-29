@@ -24,29 +24,33 @@ logging, or the CLI.
 
 ### CLI and configuration
 
-1. Provide an executable `agent-router` command with `init`, `serve`, and
-   `--version`; an unknown subcommand or flag exits non-zero and prints usage.
-2. `agent-router init` creates `~/.agent-router/` (mode 0700) and
-   `config.toml` (mode 0600) with a commented example. The example covers (a) a
-   provider that exposes only an Anthropic-compatible interface and (b) an
+1. Provide an executable `agent-router` command with `init`, `serve`, `use`,
+   and `--version`; an unknown subcommand or flag exits non-zero and prints
+   usage.
+2. `agent-router init` creates `~/.agent-router/` (mode 0700),
+   `config.toml` (mode 0600) with a commented example, and `active` (mode 0600)
+   naming the example's first provider. The example covers (a) a provider that
+   exposes only an Anthropic-compatible interface and (b) an
    OpenAI-compatible-only provider, using placeholder base URLs and
-   `${ENV_VAR}` key references, and each sample route names the provider's
-   upstream `model`. An existing config is not overwritten unless `--force` is
-   passed; the command prints the next steps.
+   `${ENV_VAR}` key references, and each provider's `models` table names that
+   provider's own upstream model. An existing config is not overwritten unless
+   `--force` is passed; the command prints the next steps.
 3. `agent-router init` creates `~/.agent-router/token` (mode 0600) containing
    at least 32 bytes of cryptographically secure random local access token;
    an existing token file is preserved.
 4. `agent-router serve` reads `~/.agent-router/config.toml` by default and
    accepts `--config <path>`. A missing config, TOML syntax error, field type
-   error, or route that references an unknown provider or omits `model` exits
-   non-zero with a message naming the file path and the failing field path,
-   and never echoes field values.
+   error, or provider without a usable `models` table exits non-zero with a
+   message naming the file path and the failing field path, and never echoes
+   field values.
 5. The config is TOML and includes `server.host` (default `127.0.0.1`),
-   `server.port`, `providers.<name>.api_key`, `routes`, and `logging`. Each
-   provider names each protocol it supports explicitly with
+   `server.port`, `providers.<name>.api_key`, `providers.<name>.models`, and
+   `logging`. Each provider names each protocol it supports explicitly with
    `anthropic_base_url` and/or `openai_base_url` (both are third-party
-   endpoints), and has at least one of them. A route maps a Claude Code model
-   name or prefix wildcard to a `provider` and a required upstream `model`.
+   endpoints), and has at least one of them. A provider's `models` table maps a
+   Claude Code model name or prefix wildcard to that provider's upstream
+   `model`. There is no top-level route table: the model mapping belongs to the
+   provider that serves it.
 6. An `api_key` value is either a literal or an `${ENV_VAR}` reference. If a
    referenced environment variable is missing, `serve` fails to start and
    names only the missing variable.
@@ -74,11 +78,11 @@ logging, or the CLI.
     Anthropic error JSON body, and the request never reaches routing or an
     upstream.
 12. On successful startup, `serve` prints the actual listener address, the
-    `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` assignment lines, the config
-    path, and the log path. It prints no upstream API key.
+    `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` assignment lines, the active
+    provider, the config path, and the log path. It prints no upstream API key.
 13. `GET /health` returns 200 and JSON without calling an upstream; the body
-    includes the version, listener address, and loaded provider names, and no
-    secrets.
+    includes the version, listener address, loaded provider names, and the
+    active provider, and no secrets.
 14. On SIGINT or SIGTERM, `serve` stops accepting new requests, closes
     in-flight connections, flushes logs, and exits with 0.
 15. Request bodies are limited to 32 MiB by default; a larger body returns 413
@@ -109,14 +113,16 @@ logging, or the CLI.
 
 ### Routing and upstream protocols
 
-21. Select a route from the request `model` by exact match first, then a
-    prefix wildcard (such as `claude-*`), then an optional `default` route. If
-    nothing matches, return 400 and list the configured model patterns.
-22. Resolve each route to `(provider, upstream model)`. Every route must
-    configure `model`, because third-party providers—including
-    Anthropic-compatible ones such as a llama.cpp host serving a DeepSeek
-    model—expect their own model name, not Claude Code's. A route without
-    `model` or with an unknown provider fails config validation at startup.
+21. Select a route from the request `model` within the active provider's
+    `models` table by exact match first, then the longest matching prefix
+    wildcard (such as `claude-*`), then an optional `default` key. If nothing
+    matches, return 400 and list that provider's model patterns.
+22. The active provider and the matched pattern resolve to the upstream model
+    the provider expects. Third-party providers—including Anthropic-compatible
+    ones such as a llama.cpp host serving a DeepSeek model—expect their own
+    model name, not Claude Code's, so every pattern maps to an explicit value
+    and a provider whose `models` table is missing, not a table, or empty fails
+    config validation at startup.
 23. Protocol selection is deterministic: if the provider declares
     `anthropic_base_url`, use the Anthropic-compatible interface and do not
     translate; otherwise use `openai_base_url` and translate. A provider that
@@ -227,28 +233,51 @@ logging, or the CLI.
     and mock OpenAI-compatible upstreams cover non-streaming text, streaming
     text, a tool-call round trip, system prompts, 401/400/413/429/5xx/timeout
     mapping, `count_tokens`, access-token rejection, redaction, a
-    both-protocol provider taking the Anthropic-compatible path, and an
-    OpenAI-only provider taking the translation path. Fake keys are generated
-    at runtime.
+    both-protocol provider taking the Anthropic-compatible path, an
+    OpenAI-only provider taking the translation path, and a switch of the
+    active provider between two requests of one running server. Fake keys are
+    generated at runtime.
 45. Unit tests cover config parsing and `${ENV_VAR}` expansion, permission
-    rejection, route matching (exact, wildcard, default, miss), required
-    upstream model validation, protocol selection, both directions of
-    system/tools/tool_use/tool_result mapping,
+    rejection, per-provider route matching (exact, wildcard, default, miss),
+    required upstream model validation, active-provider selection including a
+    missing file, an unknown name, and a changed file, protocol selection, both
+    directions of system/tools/tool_use/tool_result mapping,
     streaming deltas and fragmented `tool_calls`, `finish_reason` and usage
     mapping, the redactor, and adapter registration.
 46. README (English) gives macOS/Linux step-by-step instructions: how to run,
     `agent-router init`, configuring a third-party provider (Anthropic-only and
-    OpenAI-only examples, each route naming the upstream model, including an
-    environment-variable key reference), `agent-router serve`, the Claude Code
-    variables `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`,
-    and `ANTHROPIC_SMALL_FAST_MODEL`, and how to stop the service. Examples
-    contain no real keys.
+    OpenAI-only examples, each provider's model table naming the upstream
+    model, including an environment-variable key reference),
+    `agent-router serve`, `agent-router use` to switch providers without
+    restarting, the Claude Code variables `ANTHROPIC_BASE_URL`,
+    `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_MODEL`, and `ANTHROPIC_SMALL_FAST_MODEL`,
+    and how to stop the service. Examples contain no real keys.
 47. Manual acceptance: with a real third-party OpenAI-compatible-only
     provider, Claude Code through agent-router completes a streaming answer and
     a file read, modify, and test tool round trip; with a real provider that
     supports both protocols, the logs and upstream request confirm the
     Anthropic-compatible path is used without translation. The logs contain no
     keys, message bodies, or tool arguments.
+
+### Switching providers
+
+49. `agent-router use <name>` makes `name` the active provider. It validates
+    the name against the configuration, writes it to the `active` file next to
+    the config file (mode 0600, one line), and exits 0. An unknown name exits
+    non-zero, lists the configured provider names, and leaves the file
+    unchanged. `agent-router use` without a name prints the active provider and
+    every configured provider with the protocols it declares, and writes
+    nothing.
+50. `serve` reads the `active` file at startup and re-reads it before routing a
+    request whenever it has changed since the value in memory. A changed valid
+    value applies to that request with no restart of `serve` and no change to
+    the Claude Code session or its environment. A request already in flight
+    keeps the provider it started with.
+51. A missing or empty `active` file at startup fails startup with an error
+    naming the path and the `use` command. While the server runs, an `active`
+    file that is missing, empty, or names an unknown provider keeps the last
+    valid provider in effect, adds one warning to the log per distinct bad
+    value, and never fails or slows a request because of the selection.
 
 ## Out of scope
 
@@ -269,7 +298,10 @@ logging, or the CLI.
   termination, and reverse-proxy deployment.
 - Fallback, automatic retry, load balancing, circuit breaking, and rate
   limiting.
-- Config hot reload.
+- Automatic switching between providers; the active provider changes only when
+  a person runs `agent-router use`.
+- Config hot reload. Only the `active` file is re-read while the server runs;
+  a change to `config.toml` still requires a restart.
 - OS keychain storage, key rotation, and key-management UI.
 - An OpenAI-compatible ingress endpoint; v1 exposes only Anthropic-compatible
   ingress.
@@ -306,10 +338,10 @@ logging, or the CLI.
   When both exist, the Anthropic-compatible interface is preferred and used
   without translation; an OpenAI-compatible-only provider is translated. The
   official Anthropic API is not a v1 target.
-- **Upstream model mapping**: every route names the provider's model explicitly.
-  Claude Code's model name is never assumed to be the provider's model name,
-  including on Anthropic-compatible endpoints such as a llama.cpp host serving
-  a DeepSeek model.
+- **Upstream model mapping**: each provider's `models` table names that
+  provider's model explicitly. Claude Code's model name is never assumed to be
+  the provider's model name, including on Anthropic-compatible endpoints such
+  as a llama.cpp host serving a DeepSeek model.
 - **Copyright holder**: SilicaLoom.
 - **Extensibility**: the architecture must leave seams for future official
   provider APIs and other agents such as Codex; v1 implements only the
@@ -322,8 +354,16 @@ logging, or the CLI.
 - **Key security**: `~/.agent-router/config.toml` (0600) accepts literal keys
   and `${ENV_VAR}` references; samples contain placeholders only; logs are
   redacted; the config is not committed.
-- **CLI shape**: only `init` and `serve`; no wrapper that launches Claude Code
-  automatically.
+- **CLI shape**: `init`, `serve`, and `use`; no wrapper that launches Claude
+  Code automatically.
+- **Provider switching**: switching is a subcommand that writes an `active`
+  state file next to the config, not a `serve` flag and not a config edit. The
+  server re-reads that file per request, so a switch needs no restart and does
+  not interrupt a request in flight. Provider definitions and their model
+  mappings stay in the config, and each provider owns the mapping for the
+  models it serves, so switching a provider switches the model names with it.
+  A bad `active` value keeps the last valid provider instead of failing
+  requests.
 - **License**: MIT.
 - **CI**: GitHub Actions runs `make check` and `make e2e` on pull requests.
 - **Build cadence**: stop after each slice and wait for a manual `/clear`.
