@@ -120,8 +120,9 @@ definitions and their model maps stay in the config, which is still read only
 at startup, so a switch moves no credentials onto a command line and needs no
 restart. The mtime check costs one `stat` per request. A missing or unreadable
 value keeps the last valid provider in effect and warns once, so a typo in the
-file cannot break a running session; only a missing file at startup is fatal,
-where the operator can still see the error.
+file cannot break a running session. Only at startup is an unusable value
+fatal, whether it is missing, empty, or names no configured provider, because
+there the operator can still see the error and the command that fixes it.
 
 ```toml
 [server]

@@ -101,9 +101,11 @@ the next request uses the new provider while a request already in flight keeps
 the one it started with. An unknown name is rejected with the list of
 configured providers and leaves the file unchanged. If `active` becomes missing,
 empty, or unknown while the server runs, the last valid provider stays in effect
-and one warning per distinct bad value is logged; only a missing or empty file
-at startup stops `serve`. `init` creates `active` naming the first sample
-provider and never overwrites an existing one.
+and one warning per distinct bad value is logged. At startup any unusable
+value — missing, empty, or unknown — stops `serve` with the path and the
+command that fixes it, because the operator can still see the error.
+`init` creates `active` naming the first sample provider and never overwrites
+an existing one.
 
 The request log is `~/.agent-router/logs/agent-router.log` (0600, directory
 0700). It records metadata only: time, request id, model, route, provider,
