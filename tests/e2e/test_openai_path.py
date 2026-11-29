@@ -132,7 +132,7 @@ def test_a_both_protocol_provider_takes_the_anthropic_path(
         openai_mock.stop()
 
 
-def test_routes_exact_wildcard_and_default_on_the_openai_path(
+def test_models_exact_wildcard_and_default_on_the_openai_path(
     router_factory: Callable[..., RouterHarness],
 ) -> None:
     routes = {
@@ -140,7 +140,7 @@ def test_routes_exact_wildcard_and_default_on_the_openai_path(
         "claude-3-5-*": "wildcard-model",
         "default": "default-model",
     }
-    router = openai_only(router_factory, routes=routes)
+    router = openai_only(router_factory, models=routes)
 
     for model in ("claude-sonnet-4-5", "claude-3-5-haiku", "another-model"):
         assert messages(router, {**REQUEST, "model": model}).status_code == 200
@@ -151,10 +151,10 @@ def test_routes_exact_wildcard_and_default_on_the_openai_path(
     ] == ["exact-model", "wildcard-model", "default-model"]
 
 
-def test_a_route_miss_on_the_openai_path_lists_the_patterns(
+def test_a_model_miss_on_the_openai_path_lists_the_patterns(
     router_factory: Callable[..., RouterHarness],
 ) -> None:
-    router = openai_only(router_factory, routes={"claude-sonnet-4-5": "upstream-model"})
+    router = openai_only(router_factory, models={"claude-sonnet-4-5": "upstream-model"})
 
     response = messages(router, {**REQUEST, "model": "unknown-model"})
 

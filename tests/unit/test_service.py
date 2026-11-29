@@ -138,30 +138,31 @@ def make_config(
     timeout_seconds: float = 120.0,
     max_body_bytes: int = 32 * 1024 * 1024,
     protocols: dict[str, str] | None = None,
+    models: dict[str, str] | None = None,
 ) -> config.Config:
     provider = config.Provider(
         name="first",
         api_key="provider-key",
         base_urls=protocols or {"anthropic": "https://upstream.example.com"},
+        models=models or {"claude-sonnet-4-5": "upstream-model"},
     )
     return config.Config(
         path=tmp_path / "config.toml",
         host="127.0.0.1",
         port=8787,
         providers={"first": provider},
-        routes={
-            "claude-sonnet-4-5": config.Route(
-                pattern="claude-sonnet-4-5",
-                provider="first",
-                model="upstream-model",
-            )
-        },
         logging=config.LoggingConfig(
             level="info", path=tmp_path / "logs" / "agent-router.log"
         ),
         timeout_seconds=timeout_seconds,
         max_body_bytes=max_body_bytes,
     )
+
+
+def _write_active(loaded: config.Config, name: str) -> None:
+    path = loaded.path.parent / "active"
+    path.write_text(f"{name}\n")
+    path.chmod(0o600)
 
 
 def make_app(
@@ -175,6 +176,7 @@ def make_app(
     loaded = make_config(
         tmp_path, timeout_seconds=timeout_seconds, max_body_bytes=max_body_bytes
     )
+    _write_active(loaded, "first")
     token = auth.generate_token()
     logger = RequestLog(loaded.logging.path)
     app = service.create_app(loaded, token, logger)
@@ -236,6 +238,7 @@ async def test_health_is_public_and_reports_no_secret(tmp_path: Path) -> None:
     assert body["version"]
     assert body["listener"] == "http://127.0.0.1:8787"
     assert body["providers"] == ["first"]
+    assert body["active"] == "first"
     assert harness.token not in response.text
     assert "provider-key" not in response.text
 
@@ -626,6 +629,7 @@ async def test_an_upstream_adapter_registered_by_name_is_used(
     dummy = DummyUpstream()
     adapters.register_upstream("dummy", dummy)  # type: ignore[arg-type]
     loaded = make_config(tmp_path, protocols={"dummy": "https://dummy.example.com"})
+    _write_active(loaded, "first")
     token = auth.generate_token()
     logger = RequestLog(loaded.logging.path)
     app = service.create_app(loaded, token, logger)

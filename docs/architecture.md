@@ -64,7 +64,7 @@ through the interface only.
 | `cli` | `main(argv) -> int`; `init(args)`, `serve(args)`, `use(args)` | Argument parsing, file modes, token creation, signal handling, startup text, and writing the active provider |
 | `config` | `load(path) -> Config` | TOML parsing, `${ENV_VAR}` expansion, config-file permission check, provider validation with field paths including each provider's model map, and generic parsing of `<protocol>_base_url` fields |
 | `routing` | `resolve(provider, model) -> Route` | Exact then longest-prefix-wildcard then `default` matching inside one provider's model map, and the upstream model it selects |
-| `selection` | `Selector(config, path).current() -> str`; `read(path)`, `write(path, name)` | The `active` file: one line, 0600, change detection by mtime, keeping the last valid provider, and one warning per distinct bad value |
+| `selection` | `Selector(config, path).current() -> str`; `path_for(config)`, `read(path)`, `write(path, name)` | The `active` file: one line, 0600, change detection by mtime, keeping the last valid provider, and one warning per distinct bad value |
 | `adapters` | `register_ingress`, `register_upstream`, `get_ingress`, `get_upstream`, `select_upstream(provider)`, `validate_protocols(config)`; `CanonicalRequest`, `SseEvent`, `Usage`, `UpstreamResult`, `UpstreamStream` | The canonical request/result/stream model including the upstream error message, the protocol registry, startup validation of configured protocol names, and the registration-order preference for a provider that exposes several protocols |
 | `auth` | `generate_token`, `load_token`, `authorize(headers, token) -> bool` | Cryptographically secure token creation, 0600 storage and token-file mode check, constant-time header comparison |
 | `ingress.anthropic` | `parse(body, headers) -> CanonicalRequest`, `encode_message(...)`, `encode_count_tokens(...)`, `encode_stream(event) -> bytes` | Anthropic field parsing, protocol-header selection, canonical response construction, SSE event encoding |
@@ -120,8 +120,9 @@ definitions and their model maps stay in the config, which is still read only
 at startup, so a switch moves no credentials onto a command line and needs no
 restart. The mtime check costs one `stat` per request. A missing or unreadable
 value keeps the last valid provider in effect and warns once, so a typo in the
-file cannot break a running session; only a missing file at startup is fatal,
-where the operator can still see the error.
+file cannot break a running session. Only at startup is an unusable value
+fatal, whether it is missing, empty, or names no configured provider, because
+there the operator can still see the error and the command that fixes it.
 
 ```toml
 [server]

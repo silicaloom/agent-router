@@ -34,9 +34,10 @@ file is not gated.
   active provider alone decides which upstream serves a request, and switching
   the provider switches the model names with it (R5, R22, ADR 0004).
 - **Model patterns.** A key ending in `*` is a prefix wildcard, any other key
-  is an exact match, and `default` is reserved for the fallback. A pattern
-  equal to a reserved key results in a startup error rather than ambiguous
-  behavior (R21).
+  is an exact match, and `default` is reserved for the fallback. A bare `*` is
+  rejected at startup with a message pointing at `default`: an empty prefix
+  matches every model, so it would duplicate the reserved key and make which
+  one wins depend on comparison order (R21).
 - **Required upstream model.** Every pattern maps to an explicit upstream
   model; a missing, non-table, or empty `models` table is a startup validation
   error with the `providers.<name>.models` field path. Third-party

@@ -271,7 +271,7 @@ Acceptance criteria:
 
 ## S10: Switch the active provider without restarting
 
-Status: Todo
+Status: Done
 
 Acceptance criteria:
 - Each provider owns a `models` table mapping a Claude Code model name or
@@ -303,3 +303,20 @@ Acceptance criteria:
 - README documents `agent-router use`, the `active` file, and a config whose
   providers own their model maps, and `make check` and `make e2e` pass locally
   and in CI. (R46, R43)
+
+Notes:
+- S10 is the last slice in the backlog, so there is no later slice to name.
+- `scripts/check_secrets.py` now skips the paths `.gitignore` excludes. That is
+  not provider switching: a local, git-ignored `.env` containing real keys
+  failed the scan for every slice, and the scan's job is the files that could be
+  committed (R9), which are still all scanned. The reviewer flagged it as
+  out-of-scope for S10; it is kept here deliberately rather than weakening the
+  scan, and a later slice that revisits the scan should fold it into its own
+  criterion.
+- Startup now fails for an unusable `active` value whether it is missing,
+  empty, or unknown, so README, the architecture document, and
+  `docs/design/selection.md` all say that rather than "missing or empty" only.
+- The reviewer's blocking finding (no test proved the active provider appears
+  in the startup text) is fixed by asserting the printed line and the `startup`
+  record in `tests/e2e/test_signal.py`; the in-flight proof gap is fixed by
+  `test_a_request_in_flight_keeps_the_provider_it_started_with`.

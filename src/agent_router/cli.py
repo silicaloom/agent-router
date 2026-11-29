@@ -1,4 +1,4 @@
-"""The ``agent-router`` command: ``init``, ``serve``, and ``--version``."""
+"""The ``agent-router`` command: ``init``, ``serve``, ``use``, ``--version``."""
 
 from __future__ import annotations
 
@@ -11,11 +11,13 @@ from types import FrameType
 
 import uvicorn
 
-from . import __version__
+from . import __version__, selection
 from .auth import TokenError, generate_token, load_token
-from .config import ConfigError, load
+from .config import Config, ConfigError, load
 from .logging import RequestLog, redact
 from .service import create_app, listener_url
+
+SAMPLE_PROVIDER = "example-anthropic"
 
 SAMPLE_CONFIG = """\
 # agent-router configuration.
@@ -28,8 +30,14 @@ SAMPLE_CONFIG = """\
 # requests with minimal changes. Otherwise it uses openai_base_url and
 # translates the request and response.
 #
-# Every route names the upstream model the provider expects. Claude Code's
-# model name is never assumed to be the provider's model name.
+# Each provider owns its models table, mapping a Claude Code model name or a
+# trailing-* prefix wildcard to the model that provider expects. Claude Code's
+# model name is never assumed to be the provider's model name, and switching
+# the active provider switches these names with it. `default` is the fallback
+# key for a model name no other pattern matches.
+#
+# The active provider is named in the `active` file next to this one. Change it
+# with `agent-router use <name>`; a running server picks the change up.
 
 [server]
 host = "127.0.0.1"
@@ -47,19 +55,16 @@ level = "info"
 api_key = "${EXAMPLE_ANTHROPIC_API_KEY}"
 anthropic_base_url = "https://provider.example.com"
 
+[providers.example-anthropic.models]
+"claude-sonnet-4-5" = "example-anthropic-model"
+
 # A provider that exposes only an OpenAI-compatible endpoint.
 [providers.example-openai]
 api_key = "${EXAMPLE_OPENAI_API_KEY}"
 openai_base_url = "https://provider.example.com/v1"
 
-# Exact Claude Code model name -> provider and the provider's model.
-[routes."claude-sonnet-4-5"]
-provider = "example-anthropic"
-model = "example-anthropic-model"
-
-[routes."gpt-5"]
-provider = "example-openai"
-model = "example-openai-model"
+[providers.example-openai.models]
+"claude-*" = "example-openai-model"
 """
 
 
@@ -68,14 +73,17 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "init":
         return init(args)
+    if args.command == "use":
+        return use(args)
     return serve(args)
 
 
 def init(args: argparse.Namespace) -> int:
-    """Create the private config and token files, preserving existing ones."""
+    """Create the private config, token, and active files, keeping existing ones."""
     root = Path.home() / ".agent-router"
     config_path = root / "config.toml"
     token_path = root / "token"
+    active_path = root / "active"
     try:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if args.force or not config_path.exists():
@@ -93,24 +101,55 @@ def init(args: argparse.Namespace) -> int:
             print(f"wrote {token_path}")
         else:
             print(f"kept existing {token_path}")
+        if active_path.exists():
+            print(f"kept existing {active_path}")
+        else:
+            selection.write(active_path, SAMPLE_PROVIDER)
+            print(f"wrote {active_path}")
     except OSError as error:
         print(f"error: {redact(str(error))}", file=sys.stderr)
         return 1
 
     print("Next:")
     print(f"  1. Set the environment variables named in {config_path}.")
-    print(f"  2. Edit {config_path} for your providers and routes.")
+    print(f"  2. Edit {config_path} for your providers and their model tables.")
     print("  3. Run: agent-router serve")
+    print("  4. Run: agent-router use <name> to switch provider while it runs")
+    return 0
+
+
+def use(args: argparse.Namespace) -> int:
+    """Report the providers, or make ``args.name`` the active provider."""
+    try:
+        config = load(_config_path(args.config))
+    except ConfigError as error:
+        print(f"error: {redact(str(error))}", file=sys.stderr)
+        return 1
+
+    active_path = selection.path_for(config)
+    if args.name is None:
+        _print_providers(config, active_path)
+        return 0
+
+    if args.name not in config.providers:
+        names = ", ".join(sorted(config.providers))
+        print(
+            f"error: unknown provider {args.name!r}; configured providers: {names}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        selection.write(active_path, args.name)
+    except OSError as error:
+        print(f"error: {redact(str(error))}", file=sys.stderr)
+        return 1
+    print(f"active provider: {args.name}")
     return 0
 
 
 def serve(args: argparse.Namespace) -> int:
-    """Load the config and token, then run the ASGI server until signalled."""
-    config_path = (
-        Path(args.config)
-        if args.config is not None
-        else Path.home() / ".agent-router" / "config.toml"
-    )
+    """Load the config, token, and active provider, then run the ASGI server."""
+    config_path = _config_path(args.config)
     token_path = Path.home() / ".agent-router" / "token"
 
     try:
@@ -131,18 +170,20 @@ def serve(args: argparse.Namespace) -> int:
 
     try:
         app = create_app(config, token, logger)
-    except ConfigError as error:
+    except (ConfigError, selection.SelectionError) as error:
         logger.close()
         print(f"error: {redact(str(error))}", file=sys.stderr)
         return 1
+    active = app.state.selector.current()
 
     listener = listener_url(config)
     print(f"agent-router {__version__} listening on {listener}", flush=True)
+    print(f"active provider: {active}", flush=True)
     print(f"ANTHROPIC_BASE_URL={listener}", flush=True)
     print(f"ANTHROPIC_AUTH_TOKEN={token}", flush=True)
     print(f"config: {config_path}", flush=True)
     print(f"log: {config.logging.path}", flush=True)
-    logger.event("startup", version=__version__, listener=listener)
+    logger.event("startup", version=__version__, listener=listener, active=active)
 
     server = uvicorn.Server(
         uvicorn.Config(
@@ -170,6 +211,18 @@ def serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _config_path(given: Path | None) -> Path:
+    return given if given is not None else Path.home() / ".agent-router/config.toml"
+
+
+def _print_providers(config: Config, active_path: Path) -> None:
+    current = selection.read(active_path)
+    print(f"active provider: {current or '(none)'}")
+    for name, provider in config.providers.items():
+        protocols = ", ".join(sorted(provider.base_urls))
+        print(f"{name}: {protocols}")
+
+
 def _graceful_stop(server: uvicorn.Server) -> Callable[[int, FrameType | None], None]:
     def stop(signum: int, frame: FrameType | None) -> None:
         server.should_exit = True
@@ -190,18 +243,34 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     init_parser = commands.add_parser(
-        "init", help="create the private config and token files"
+        "init", help="create the private config, token, and active files"
     )
     init_parser.add_argument(
         "--force",
         action="store_true",
-        help="overwrite an existing config file (the token is kept)",
+        help="overwrite an existing config file (the token and active file are kept)",
     )
 
     serve_parser = commands.add_parser(
         "serve", help="load the config and run the local server"
     )
     serve_parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="config file path (default: ~/.agent-router/config.toml)",
+    )
+
+    use_parser = commands.add_parser(
+        "use", help="show the providers, or switch the active one"
+    )
+    use_parser.add_argument(
+        "name",
+        nargs="?",
+        default=None,
+        help="provider to make active (default: report the active provider)",
+    )
+    use_parser.add_argument(
         "--config",
         type=Path,
         default=None,

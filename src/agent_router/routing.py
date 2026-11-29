@@ -1,31 +1,45 @@
-"""Resolve a client model name to a provider and upstream model."""
+"""Resolve a client model name inside the active provider's model map."""
 
 from __future__ import annotations
 
-from .config import Config, Route
+from dataclasses import dataclass
+
+from .config import Provider
 
 
 class RouteNotFound(Exception):
-    """No configured route matches the request model."""
+    """No pattern in the provider's model map matches the request model."""
 
 
-def resolve(config: Config, model: str) -> Route:
-    """Select a route by exact match, then prefix wildcard, then ``default``."""
-    exact = config.routes.get(model)
+@dataclass(frozen=True)
+class Route:
+    """The matched model pattern and the upstream model it selects."""
+
+    pattern: str
+    model: str
+
+
+def resolve(provider: Provider, model: str) -> Route:
+    """Match ``model`` by exact pattern, then longest wildcard, then default."""
+    exact = provider.models.get(model)
     if exact is not None:
-        return exact
+        return Route(pattern=model, model=exact)
 
     wildcards = [
-        route
-        for pattern, route in config.routes.items()
+        (pattern, upstream)
+        for pattern, upstream in provider.models.items()
         if pattern.endswith("*") and model.startswith(pattern[:-1])
     ]
     if wildcards:
-        return max(wildcards, key=lambda route: len(route.pattern))
+        pattern, upstream = max(wildcards, key=lambda entry: len(entry[0]))
+        return Route(pattern=pattern, model=upstream)
 
-    default = config.routes.get("default")
+    default = provider.models.get("default")
     if default is not None:
-        return default
+        return Route(pattern="default", model=default)
 
-    patterns = ", ".join(sorted(config.routes))
-    raise RouteNotFound(f"configured model patterns: {patterns}")
+    patterns = ", ".join(sorted(provider.models))
+    raise RouteNotFound(
+        f"active provider {provider.name} has no model pattern for {model!r};"
+        f" configured patterns: {patterns}"
+    )

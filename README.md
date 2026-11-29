@@ -19,12 +19,14 @@ agent-router runs on macOS 13+ and Linux from source. Install
 git clone https://github.com/silicaloom/agent-router.git
 cd agent-router
 uv sync
-uv run agent-router init      # creates ~/.agent-router/ (0700) with config and token
+uv run agent-router init      # creates ~/.agent-router/ (0700) with config, token, and active
 ```
 
 Edit `~/.agent-router/config.toml` to point at your providers and set the
-environment variables it references. Every route names the provider's own
-model; Claude Code's model name is never sent to the provider. An
+environment variables it references. Each provider owns a `models` table that
+maps a Claude Code model name, or a trailing-`*` prefix wildcard, to the model
+that provider expects; `default` is the fallback for a name no other pattern
+matches. Claude Code's model name is never sent to the provider. An
 Anthropic-compatible-only provider looks like this, with the key read from an
 environment variable:
 
@@ -33,9 +35,8 @@ environment variable:
 api_key = "${MY_ANTHROPIC_API_KEY}"
 anthropic_base_url = "https://api.provider.example.com"
 
-[routes."claude-*"]
-provider = "my-anthropic"
-model = "provider-model-name"
+[providers.my-anthropic.models]
+"claude-*" = "provider-model-name"
 ```
 
 An OpenAI-compatible-only provider is configured the same way with
@@ -47,9 +48,8 @@ streaming and tool calls:
 api_key = "${MY_OPENAI_API_KEY}"
 openai_base_url = "https://api.provider.example.com/v1"
 
-[routes."claude-sonnet-4-5"]
-provider = "my-openai"
-model = "provider-model-name"
+[providers.my-openai.models]
+"claude-sonnet-4-5" = "provider-model-name"
 ```
 
 The `openai_base_url` includes the provider's version segment, such as `/v1`
@@ -59,8 +59,9 @@ the conventional `/v1`.
 A provider that declares `anthropic_base_url` uses that endpoint without
 translation, even when `openai_base_url` is also present. A provider that
 declares only `openai_base_url` has its requests and responses translated.
-Both kinds can be configured in the same file, with routes choosing between
-them.
+Both kinds can be configured in the same file. Every request goes to the one
+active provider, whose `models` table resolves the model name, so changing the
+active provider changes the upstream model names with it.
 
 ```sh
 uv run agent-router serve
@@ -76,12 +77,35 @@ ANTHROPIC_AUTH_TOKEN=<your local token>
 
 Run Claude Code with those two variables in its environment. `ANTHROPIC_MODEL`
 and `ANTHROPIC_SMALL_FAST_MODEL` are optional: set them to a model name that
-matches one of your routes (for example `claude-sonnet-4-5`) when Claude Code
-would otherwise request a model you have not configured. The route then sends
-the provider's own model name upstream, so the value you set is the Claude Code
-name, not the provider's. `GET /health` reports the version and loaded provider
-names without calling an upstream. Stop the service with Ctrl+C (SIGINT) or
-`kill` (SIGTERM); it exits 0 and flushes the request log.
+matches one of the active provider's patterns (for example `claude-sonnet-4-5`)
+when Claude Code would otherwise request a model you have not configured. The
+matched pattern then sends the provider's own model name upstream, so the value
+you set is the Claude Code name, not the provider's. `GET /health` reports the
+version, the loaded provider names, and the active provider without calling an
+upstream. Stop the service with Ctrl+C (SIGINT) or `kill` (SIGTERM); it exits 0
+and flushes the request log.
+
+## Switch providers
+
+`agent-router use` changes which provider serves requests, with no restart and
+no change to your Claude Code session:
+
+```sh
+uv run agent-router use              # active provider and every provider's protocols
+uv run agent-router use my-openai    # make my-openai the active provider
+```
+
+The choice is stored in `~/.agent-router/active` (0600, one line), next to the
+config file. `serve` reads it at startup and re-reads it before each request, so
+the next request uses the new provider while a request already in flight keeps
+the one it started with. An unknown name is rejected with the list of
+configured providers and leaves the file unchanged. If `active` becomes missing,
+empty, or unknown while the server runs, the last valid provider stays in effect
+and one warning per distinct bad value is logged. At startup any unusable
+value — missing, empty, or unknown — stops `serve` with the path and the
+command that fixes it, because the operator can still see the error.
+`init` creates `active` naming the first sample provider and never overwrites
+an existing one.
 
 The request log is `~/.agent-router/logs/agent-router.log` (0600, directory
 0700). It records metadata only: time, request id, model, route, provider,
@@ -121,6 +145,8 @@ With an OpenAI-compatible-only provider:
       status, route, upstream model, and token counts, and contains no message
       bodies, system prompts, tool arguments or results, API keys, or the local
       token.
+- [ ] Run `agent-router use <other-provider>` and send another request; it goes
+      to the other provider with no restart of `serve` or of Claude Code.
 
 With a provider that supports both protocols:
 
@@ -143,6 +169,7 @@ of `init`, `serve`, `/health`, and one request against a mock upstream.
 
 `~/.agent-router/config.toml` and `~/.agent-router/token` must be mode 0600;
 `serve` refuses to start and prints the exact `chmod` command if they are
-readable by group or others. The server binds only to `127.0.0.1`, `::1`, or
+readable by group or others. `active` is written 0600 and holds only a provider
+name, never a credential. The server binds only to `127.0.0.1`, `::1`, or
 `localhost`, and every `/v1/` request must carry the local token in
 `Authorization: Bearer <token>` or `x-api-key`.

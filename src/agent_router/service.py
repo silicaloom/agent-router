@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from . import __version__, adapters, errors, routing
+from . import __version__, adapters, errors, routing, selection
 from .adapters import IngressAdapter, SseEvent, UpstreamResult, UpstreamStream, Usage
 from .auth import authorize
 from .config import Config
@@ -74,9 +74,16 @@ class AuthMiddleware:
 
 
 def create_app(config: Config, token: str, logger: RequestLog) -> App:
-    """Build the ASGI application for one validated configuration."""
+    """Build the ASGI application for one validated configuration.
+
+    The startup check of the ``active`` file happens here, before the caller
+    binds a listener, so a missing or empty file stops ``serve`` rather than
+    the first request (R51).
+    """
     _register_builtins()
     adapters.validate_protocols(config)
+    selector = selection.Selector(config, selection.path_for(config), logger)
+    selector.current()
 
     async def health(request: Request) -> Response:
         started = time.perf_counter()
@@ -85,6 +92,7 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
                 "version": __version__,
                 "listener": listener_url(config),
                 "providers": sorted(config.providers),
+                "active": selector.current(),
             }
         )
         logger.record(
@@ -136,15 +144,15 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
             fields["model"] = canonical.model
             fields["stream"] = canonical.stream
 
+            provider = config.providers[selector.current()]
             try:
-                route = routing.resolve(config, canonical.model)
+                route = routing.resolve(provider, canonical.model)
             except routing.RouteNotFound as error:
                 raise errors.RequestValidationError(str(error)) from None
 
             fields["route"] = route.pattern
-            fields["provider"] = route.provider
+            fields["provider"] = provider.name
             fields["upstream_model"] = route.model
-            provider = config.providers[route.provider]
             protocol = adapters.select_upstream(provider)
             fields["protocol"] = protocol
             upstream = adapters.get_upstream(protocol)
@@ -256,6 +264,9 @@ def create_app(config: Config, token: str, logger: RequestLog) -> App:
         exception_handlers={HTTPException: http_error},
     )
     app.add_middleware(AuthMiddleware, token=token, logger=logger)
+    # ``serve`` reports the startup provider from the same selector the
+    # requests use, so the printed line and the first request agree.
+    app.state.selector = selector
     return app
 
 

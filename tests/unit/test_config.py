@@ -30,12 +30,18 @@ BASE = """
     api_key = "${FIRST_KEY}"
     anthropic_base_url = "https://first.example.com/v1/"
 
-    [routes.claude-sonnet-4-5]
-    provider = "first"
-    model = "upstream-model"
+    [providers.first.models]
+    "claude-sonnet-4-5" = "upstream-model"
+    "claude-*" = "wildcard-model"
 
     [logging]
     level = "info"
+"""
+
+MODELS_TABLE = """
+    [providers.first.models]
+    "claude-sonnet-4-5" = "upstream-model"
+    "claude-*" = "wildcard-model"
 """
 
 
@@ -54,8 +60,10 @@ def test_load_valid_config_expands_environment(
     assert loaded.providers["first"].base_urls == {
         "anthropic": "https://first.example.com/v1"
     }
-    assert loaded.routes["claude-sonnet-4-5"].provider == "first"
-    assert loaded.routes["claude-sonnet-4-5"].model == "upstream-model"
+    assert loaded.providers["first"].models == {
+        "claude-sonnet-4-5": "upstream-model",
+        "claude-*": "wildcard-model",
+    }
     assert loaded.logging.level == "info"
     assert loaded.logging.path == Path.home() / ".agent-router/logs/agent-router.log"
 
@@ -64,9 +72,9 @@ def test_a_provider_declares_each_protocol_by_its_base_url(tmp_path: Path) -> No
     path = write_config(
         tmp_path,
         BASE.replace(
-            '    anthropic_base_url = "https://first.example.com/v1/"',
-            '    anthropic_base_url = "https://first.example.com/v1/"\n'
-            '    openai_base_url = "https://first.example.com/openai/"',
+            'anthropic_base_url = "https://first.example.com/v1/"',
+            'anthropic_base_url = "https://first.example.com/v1/"\n'
+            'openai_base_url = "https://first.example.com/openai/"',
         ),
     )
 
@@ -79,13 +87,7 @@ def test_a_provider_declares_each_protocol_by_its_base_url(tmp_path: Path) -> No
 
 
 def test_an_unregistered_protocol_field_still_parses(tmp_path: Path) -> None:
-    path = write_config(
-        tmp_path,
-        BASE.replace(
-            "anthropic_base_url",
-            "custom_base_url",
-        ),
-    )
+    path = write_config(tmp_path, BASE.replace("anthropic_base_url", "custom_base_url"))
 
     loaded = config.load(path)
 
@@ -95,10 +97,7 @@ def test_an_unregistered_protocol_field_still_parses(tmp_path: Path) -> None:
 
 
 def test_literal_api_key_is_kept(tmp_path: Path) -> None:
-    path = write_config(
-        tmp_path,
-        BASE.replace('"${FIRST_KEY}"', '"literal-key"'),
-    )
+    path = write_config(tmp_path, BASE.replace('"${FIRST_KEY}"', '"literal-key"'))
 
     loaded = config.load(path)
 
@@ -137,7 +136,7 @@ def test_unknown_field_is_rejected(tmp_path: Path) -> None:
         tmp_path,
         BASE.replace(
             'anthropic_base_url = "https://first.example.com/v1/"',
-            'anthropic_base_url = "https://first.example.com/v1/"\n    bogus = "x"',
+            'anthropic_base_url = "https://first.example.com/v1/"\nbogus = "x"',
         ),
     )
 
@@ -147,29 +146,112 @@ def test_unknown_field_is_rejected(tmp_path: Path) -> None:
     assert "providers.first.bogus" in str(error.value)
 
 
-def test_route_requires_an_upstream_model(tmp_path: Path) -> None:
+def test_a_top_level_routes_table_is_rejected_as_an_unknown_field(
+    tmp_path: Path,
+) -> None:
     path = write_config(
         tmp_path,
-        BASE.replace('    model = "upstream-model"', ""),
-    )
-
-    with pytest.raises(config.ConfigError) as error:
-        config.load(path)
-
-    assert "routes.claude-sonnet-4-5.model" in str(error.value)
-
-
-def test_route_with_unknown_provider_is_rejected(tmp_path: Path) -> None:
-    path = write_config(
-        tmp_path, BASE.replace('provider = "first"', 'provider = "other"')
+        BASE.replace(
+            "[logging]",
+            '[routes."claude-sonnet-4-5"]\n'
+            'provider = "first"\n'
+            'model = "upstream-model"\n\n'
+            "[logging]",
+        ),
     )
 
     with pytest.raises(config.ConfigError) as error:
         config.load(path)
 
     message = str(error.value)
-    assert "routes.claude-sonnet-4-5.provider" in message
-    assert "other" not in message
+    assert ":routes:" in message
+    assert "unknown field" in message
+
+
+def test_a_provider_without_a_models_table_fails_at_startup(tmp_path: Path) -> None:
+    path = write_config(tmp_path, BASE.replace(MODELS_TABLE, ""))
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    assert "providers.first.models" in str(error.value)
+
+
+def test_a_models_value_that_is_not_a_table_fails_at_startup(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path, BASE.replace(MODELS_TABLE, '    models = "claude-*"\n')
+    )
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    assert "providers.first.models" in str(error.value)
+
+
+def test_an_empty_models_table_fails_at_startup(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace(
+            MODELS_TABLE,
+            "\n[providers.first.models]\n",
+        ),
+    )
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    assert "providers.first.models" in str(error.value)
+
+
+def test_a_model_mapping_must_name_an_upstream_model(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace(
+            '"claude-sonnet-4-5" = "upstream-model"', '"claude-sonnet-4-5" = ""'
+        ),
+    )
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    assert "providers.first.models.claude-sonnet-4-5" in str(error.value)
+
+
+def test_an_empty_model_pattern_is_rejected(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace('"claude-sonnet-4-5" = "upstream-model"', '"" = "upstream-model"'),
+    )
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    assert "providers.first.models" in str(error.value)
+
+
+def test_a_bare_star_pattern_is_rejected_in_favour_of_default(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace('"claude-*" = "wildcard-model"', '"*" = "catch-all-model"'),
+    )
+
+    with pytest.raises(config.ConfigError) as error:
+        config.load(path)
+
+    message = str(error.value)
+    assert "providers.first.models" in message
+    assert "default" in message
+
+
+def test_the_default_pattern_is_a_model_mapping(tmp_path: Path) -> None:
+    path = write_config(
+        tmp_path,
+        BASE.replace('"claude-*" = "wildcard-model"', 'default = "fallback-model"'),
+    )
+
+    loaded = config.load(path)
+
+    assert loaded.providers["first"].models["default"] == "fallback-model"
 
 
 def test_missing_environment_variable_names_only_the_variable(
@@ -226,10 +308,7 @@ def test_non_loopback_host_is_rejected_without_echoing_the_value(
 def test_provider_requires_an_endpoint(tmp_path: Path) -> None:
     path = write_config(
         tmp_path,
-        BASE.replace(
-            'anthropic_base_url = "https://first.example.com/v1/"',
-            "",
-        ),
+        BASE.replace('anthropic_base_url = "https://first.example.com/v1/"', ""),
     )
 
     with pytest.raises(config.ConfigError) as error:
@@ -242,10 +321,7 @@ def test_provider_requires_an_endpoint(tmp_path: Path) -> None:
 def test_provider_url_must_be_absolute_http(tmp_path: Path) -> None:
     path = write_config(
         tmp_path,
-        BASE.replace(
-            '"https://first.example.com/v1/"',
-            '"first.example.com/v1"',
-        ),
+        BASE.replace('"https://first.example.com/v1/"', '"first.example.com/v1"'),
     )
 
     with pytest.raises(config.ConfigError) as error:
@@ -277,10 +353,7 @@ def test_logging_path_and_level_are_configurable(tmp_path: Path) -> None:
     log_path = tmp_path / "logs" / "custom.log"
     path = write_config(
         tmp_path,
-        BASE.replace(
-            'level = "info"',
-            f'level = "debug"\n    path = "{log_path}"',
-        ),
+        BASE.replace('level = "info"', f'level = "debug"\npath = "{log_path}"'),
     )
 
     loaded = config.load(path)
@@ -302,7 +375,7 @@ def test_host_defaults_to_loopback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FIRST_KEY", "resolved-key")
-    path = write_config(tmp_path, BASE.replace('    host = "127.0.0.1"\n', ""))
+    path = write_config(tmp_path, BASE.replace('host = "127.0.0.1"\n', ""))
 
     loaded = config.load(path)
 
@@ -313,7 +386,7 @@ def test_server_port_is_required(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("FIRST_KEY", "resolved-key")
-    path = write_config(tmp_path, BASE.replace("    port = 8787\n", ""))
+    path = write_config(tmp_path, BASE.replace("port = 8787\n", ""))
 
     with pytest.raises(config.ConfigError) as error:
         config.load(path)
@@ -340,8 +413,8 @@ def test_timeout_and_body_limit_are_configurable(
     path = write_config(
         tmp_path,
         BASE.replace(
-            "    port = 8787",
-            "    port = 8787\n    timeout_seconds = 2.5\n    max_body_bytes = 1024",
+            "port = 8787",
+            "port = 8787\ntimeout_seconds = 2.5\nmax_body_bytes = 1024",
         ),
     )
 
@@ -365,9 +438,7 @@ def test_invalid_limits_are_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, line: str, field: str
 ) -> None:
     monkeypatch.setenv("FIRST_KEY", "resolved-key")
-    path = write_config(
-        tmp_path, BASE.replace("    port = 8787", f"    port = 8787\n    {line}")
-    )
+    path = write_config(tmp_path, BASE.replace("port = 8787", f"port = 8787\n{line}"))
 
     with pytest.raises(config.ConfigError) as error:
         config.load(path)

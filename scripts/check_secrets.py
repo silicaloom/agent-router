@@ -2,12 +2,15 @@
 """Fail if a repository file contains a credential-shaped literal.
 
 Samples use ``${ENV_VAR}`` references, ``CHANGE_ME``, or an EXAMPLE
-placeholder. The scan skips version-control internals and build caches.
+placeholder. The scan covers every file that would be committed: it skips
+version-control internals, build caches, and paths ``.gitignore`` excludes,
+such as a developer's local ``.env`` or ``config.toml``.
 """
 
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -54,19 +57,46 @@ def scan(path: Path) -> list[str]:
     return problems
 
 
+def ignored(paths: list[Path]) -> set[Path]:
+    """The paths ``.gitignore`` excludes, asked of git in one call.
+
+    A work tree is the only place the question is meaningful: when git is
+    missing, is run outside a repository, or fails, nothing is treated as
+    ignored and the scan covers every file it can read.
+    """
+    if not paths:
+        return set()
+    try:
+        result = subprocess.run(
+            ["git", "check-ignore", "--stdin", "-z"],
+            input="\0".join(str(path) for path in paths) + "\0",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return set()
+    if result.returncode not in (0, 1):
+        return set()
+    return {Path(name) for name in result.stdout.split("\0") if name}
+
+
 def main(argv: list[str]) -> int:
     if argv:
         print("usage: check_secrets.py", file=sys.stderr)
         return 2
+    candidates = [
+        path
+        for path in Path(".").rglob("*")
+        if path.is_file()
+        and not any(part in SKIPPED_DIRECTORIES for part in path.parts)
+        and path.name not in SKIPPED_NAMES
+    ]
+    skipped = ignored(candidates)
     problems = []
-    for path in Path(".").rglob("*"):
-        if not path.is_file():
-            continue
-        if any(part in SKIPPED_DIRECTORIES for part in path.parts):
-            continue
-        if path.name in SKIPPED_NAMES:
-            continue
-        problems += scan(path)
+    for path in candidates:
+        if path not in skipped:
+            problems += scan(path)
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if problems else 0

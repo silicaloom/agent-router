@@ -96,6 +96,7 @@ def test_signal_stops_the_server_flushes_logs_and_exits_zero(
     assert returncode == 0
     assert f"ANTHROPIC_BASE_URL={base_url}" in stdout
     assert f"ANTHROPIC_AUTH_TOKEN={token}" in stdout
+    assert "active provider: mock" in stdout
     assert str(config_path) in stdout
     assert str(log_path) in stdout
     assert api_key not in stdout
@@ -106,6 +107,8 @@ def test_signal_stops_the_server_flushes_logs_and_exits_zero(
     events = [record.get("event") for record in records]
     assert "startup" in events
     assert "shutdown" in events
+    startup = next(record for record in records if record.get("event") == "startup")
+    assert startup["active"] == "mock"
     request_records = [record for record in records if "request_id" in record]
     message_records = [
         record for record in request_records if record["provider"] == "mock"

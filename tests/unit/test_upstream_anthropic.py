@@ -57,6 +57,7 @@ def provider(base: str = "https://upstream.example.com") -> config.Provider:
         name="first",
         api_key="provider-key",
         base_urls={"anthropic": base},
+        models={"claude-*": "upstream-model"},
     )
 
 

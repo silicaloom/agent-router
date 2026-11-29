@@ -12,6 +12,7 @@ def provider(*protocols: str) -> config.Provider:
         name="first",
         api_key="key",
         base_urls={name: f"https://{name}.example.com" for name in protocols},
+        models={"claude-*": "upstream-model"},
     )
 
 
@@ -21,13 +22,6 @@ def loaded_config(tmp_path: Path, *protocols: str) -> config.Config:
         host="127.0.0.1",
         port=8787,
         providers={"first": provider(*protocols)},
-        routes={
-            "claude-sonnet-4-5": config.Route(
-                pattern="claude-sonnet-4-5",
-                provider="first",
-                model="upstream-model",
-            )
-        },
         logging=config.LoggingConfig(
             level="info", path=tmp_path / "logs" / "agent-router.log"
         ),

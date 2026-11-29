@@ -33,8 +33,8 @@ file is not gated.
   appear as commented lines with their defaults, so a user can find them
   without changing a working sample (R15).
 - **Exit codes.** `--version`, a successful `init`, and a successful `use` exit
-  0; a configuration, token, or unknown-provider error prints one redacted
-  `error:` line to stderr and exits 1.
+  0; a configuration, token, active-provider, or unknown-provider error prints
+  one redacted `error:` line to stderr and exits 1.
   A protocol name that has no adapter is a `ConfigError` from
   `service.create_app`, caught by `serve` and reported the same way, so
   startup validation does not change the CLI's contract. Argument errors are
@@ -47,8 +47,9 @@ file is not gated.
 - **Startup text.** The lines are printed before `server.run` because the
   configured port is already known; the token is printed deliberately as
   `ANTHROPIC_AUTH_TOKEN` (R12). No provider key appears. One line names the
-  active provider, read through the selector before the listener starts, so a
-  missing file is reported here rather than on the first request (R12, R51).
-  The listener URL is
+  active provider, taken from the selector `create_app` built and already
+  checked, so the printed line and the first request cannot disagree, and a
+  missing file is reported before the listener starts rather than on the first
+  request (R12, R51). The listener URL is
   built by `service.listener_url`, which brackets `::1`, so the health body and
   the printed `ANTHROPIC_BASE_URL` agree and stay valid URLs.
