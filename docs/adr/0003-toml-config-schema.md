@@ -21,11 +21,12 @@ The options were:
 ## Decision
 
 Use TOML parsed by `tomllib`, validated into frozen dataclasses by an explicit
-validator. A provider has `api_key` plus at least one of `anthropic_base_url`
-and `openai_base_url`. Routes are nested tables keyed by exact model name or a
-trailing-`*` prefix wildcard, with the reserved `default` key. API keys accept
-literals or `${ENV_VAR}` references. Unknown fields are errors, and errors name
-the field path without echoing values.
+validator. A provider has `api_key`, at least one of `anthropic_base_url` and
+`openai_base_url`, and a `models` table keyed by exact model name or a
+trailing-`*` prefix wildcard, with the reserved `default` key, mapping to that
+provider's own upstream model. There is no top-level route table. API keys
+accept literals or `${ENV_VAR}` references. Unknown fields are errors, and
+errors name the field path without echoing values.
 
 Base URLs are API roots: a trailing `/v1` is optional and normalized, and the
 router appends the versioned path exactly once.
@@ -34,6 +35,9 @@ router appends the versioned path exactly once.
 
 - A provider that supports both protocols is one entry, and the preference is
   unambiguous.
+- A model mapping cannot name a provider other than its own, so the active
+  provider alone decides which upstream serves a request (ADR 0004); the
+  mapping and the endpoint it belongs to are declared together.
 - A future protocol adds an optional endpoint field and adapter name without
   changing existing files; unknown protocol names still fail clearly.
 - Because unknown fields are errors, every schema extension is a visible,

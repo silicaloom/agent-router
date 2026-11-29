@@ -28,15 +28,21 @@ file is not gated.
   startup, so a bad value fails `serve` instead of changing behavior per
   request. A zero or negative value is rejected; a boolean is not a number
   (R15).
-- **Route patterns.** A key ending in `*` is a prefix wildcard, any other key
-  is an exact match, and `default` is reserved for the fallback. A model name
+- **Model maps belong to the provider.** Each provider has a `models` table
+  mapping a Claude Code model pattern to the upstream model it expects. There
+  is no top-level `routes` table: a mapping cannot name another provider, so the
+  active provider alone decides which upstream serves a request, and switching
+  the provider switches the model names with it (R5, R22, ADR 0004).
+- **Model patterns.** A key ending in `*` is a prefix wildcard, any other key
+  is an exact match, and `default` is reserved for the fallback. A pattern
   equal to a reserved key results in a startup error rather than ambiguous
   behavior (R21).
-- **Required upstream model.** Every route requires `model`; a missing value is
-  a startup validation error. Third-party providers—including
-  Anthropic-compatible hosts such as llama.cpp serving a DeepSeek model—expect
-  their own model name, not the Claude Code model that selected the route (R5,
-  R22).
+- **Required upstream model.** Every pattern maps to an explicit upstream
+  model; a missing, non-table, or empty `models` table is a startup validation
+  error with the `providers.<name>.models` field path. Third-party
+  providers—including Anthropic-compatible hosts such as llama.cpp serving a
+  DeepSeek model—expect their own model name, not the Claude Code model that
+  matched the pattern (R5, R22).
 - **Provider requirements.** `api_key` is required. At least one
   `<protocol>_base_url` field is required, and each URL must be an absolute
   `http` or `https` URL with a host. Local providers on loopback are allowed;
@@ -45,8 +51,8 @@ file is not gated.
   slash. The config module stops there: the version and endpoint path belong to
   the protocol's upstream adapter, so a new protocol adds no path rules here
   (R24, R25).
-- **Startup validation.** Resolve every route's provider at startup, so an
-  unknown provider is a startup failure rather than a runtime 400 (R22).
+- **Startup validation.** Validate every provider's model map at startup, so a
+  malformed map is a startup failure rather than a runtime 400 (R22).
   `service.create_app` registers the built-in adapters and then calls
   `adapters.validate_protocols`, so every configured protocol name has an
   adapter before the server binds.

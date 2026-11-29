@@ -10,7 +10,7 @@ This file is not gated.
   not a second copy, so the service reads them and translators read the body.
   `upstream_model`
   starts as `None` and is set after routing with `with_upstream_model`, since
-  a route is the only place that names the provider's model (R22, R24,
+  the provider's model map is the only place that names the upstream model (R22, R24,
   ADR 0002). The ingress adapter selects only protocol headers
   (`anthropic-version`, `anthropic-beta`); authentication and unrelated client
   headers never enter the canonical request (R26).

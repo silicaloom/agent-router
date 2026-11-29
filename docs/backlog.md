@@ -1,6 +1,6 @@
 # Backlog
 
-Status: Approved
+Status: Draft
 
 Slices for agent-router, built in this order. Each one is testable end to
 end.
@@ -268,3 +268,38 @@ Acceptance criteria:
 - e2e covers these cases through both upstream protocols with the mock
   upstreams, and `make check` and `make e2e` pass locally and in CI. (R43,
   R44)
+
+## S10: Switch the active provider without restarting
+
+Status: Todo
+
+Acceptance criteria:
+- Each provider owns a `models` table mapping a Claude Code model name or
+  prefix wildcard to its own upstream model, and a top-level `routes` table is
+  rejected as an unknown field; a provider whose `models` table is missing,
+  not a table, or empty fails startup with the `providers.<name>.models` path,
+  and exact, longest-wildcard, and `default` matching happen inside the active
+  provider's map, with a miss returning 400 and that provider's patterns.
+  (R4, R5, R21, R22)
+- `agent-router use <name>` validates the name, writes the one-line `active`
+  file next to the config with mode 0600, and exits 0; an unknown name exits
+  non-zero, lists the configured providers, and leaves the file unchanged;
+  `use` with no name prints the active provider and every provider with its
+  declared protocols and writes nothing. (R49)
+- `init` also creates `active` naming the first sample provider when it is
+  missing, keeps an existing one, and the written sample uses per-provider
+  `models` tables. (R2)
+- `serve` reads `active` before binding, fails startup with a message naming
+  the path and `agent-router use` when it is missing or empty, and reports the
+  active provider in the startup text and in `GET /health`. (R12, R13, R51)
+- Changing `active` between two requests of one running server routes the
+  second request to the new provider with no restart, the first request keeps
+  the provider it started with, and no Claude Code environment changes. (R50)
+- While the server runs, a missing, empty, or unknown `active` value keeps the
+  last valid provider, logs one warning per distinct bad value, and still
+  answers requests; unit tests cover read, write, a missing file, an unknown
+  name, and a changed file, and e2e covers the switch and the bad value.
+  (R51, R44, R45)
+- README documents `agent-router use`, the `active` file, and a config whose
+  providers own their model maps, and `make check` and `make e2e` pass locally
+  and in CI. (R46, R43)

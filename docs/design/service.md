@@ -11,9 +11,16 @@ This file is not gated.
   (32 MiB by default) before reading, and cap the chunks of requests without a
   length at the same limit. The response is 413 in the Anthropic error
   envelope (R15). The limit is validated at startup like every other field.
+- **Active provider.** The service owns one `selection.Selector` built from the
+  config path, and asks it for the active provider name at the start of routing
+  each request. The selector does the file work and the change detection, so the
+  handler never touches the file and every path that routes gets the same
+  answer; a request that fails authentication never reads it. The name is looked
+  up in the already-loaded providers, so a switch costs no config reload (R50).
 - **Request lifecycle.** Assign a UUID request id, start a timer, parse JSON,
-  parse the canonical request, resolve the route and protocol, call the
-  upstream, and stream or render the result. The same handler serves
+  parse the canonical request, resolve the active provider, resolve the model
+  pattern and protocol, call the upstream, and stream or render the result. The
+  same handler serves
   `/v1/messages` and `/v1/messages/count_tokens`; the operation only selects
   the upstream call and the ingress encoder. The logger records the final
   status, route, upstream model, streaming flag, duration, tokens, error
@@ -48,7 +55,9 @@ This file is not gated.
   Uvicorn handles SIGINT/SIGTERM; the CLI waits for shutdown, flushes logs, and
   exits 0 (R12, R14).
 - **Health.** `GET /health` is unauthenticated and calls no upstream; it
-  returns version, listener, and provider names only (R13).
+  returns version, listener, provider names, and the active provider (R13).
+  It reads the active name through the same selector, so it reports the same
+  value the next request will use and never fails when the file is bad.
 - **One record per request.** A buffered request is logged in its handler's
   `finally`; a streamed one by the response generator's `finally`. An auth
   failure is logged by the middleware, because the handler is never reached.
